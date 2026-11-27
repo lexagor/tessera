@@ -50,6 +50,14 @@ docker compose -f infra/docker/docker-compose.yml \
 Run `ENV_FILE=.env VPS_IP=<vps-ip> sh infra/scripts/vps-preflight.sh` before changing DNS;
 on a live host add `TESSERA_SKIP_PORT_CHECK=1`.
 
+4. Install the host network watchdog. The VPS public address is DHCP-assigned with a short
+   lease; without this, a failed renewal drops the address and default route and the host
+   stays offline until it is rebooted:
+
+```bash
+sudo sh infra/scripts/install-net-watchdog.sh
+```
+
 Caddy obtains TLS automatically for all three domains and routes:
 `$SITE_DOMAIN` → site/docs, `$APP_DOMAIN` → portal + API, `$VERIFY_DOMAIN` → verifier.
 The marketing domain redirects `/app` and `/login` to the portal, and `/verify` to the
@@ -62,6 +70,11 @@ the next phase.
 - `/healthz` is the API liveness probe; `/readyz` checks Postgres and the broker.
 - The API exposes internal Prometheus text at `/metrics`; Caddy does not route it publicly.
 - Starter Prometheus alert rules are in `infra/observability/alerts.yml`.
+- The VPS public address comes from DHCP with a roughly 10-minute lease.
+  `infra/scripts/install-net-watchdog.sh` installs `KeepConfiguration=dhcp` plus a 2-minute
+  watchdog that re-runs DHCP, restarts `systemd-networkd`, or reboots if the address or default
+  route disappears. It logs to `/var/log/tessera-net-watchdog.log`; re-run it after rebuilding
+  the host.
 - With `REDIS_URL`, the broker scheduler elects one leader across replicas. Without Redis,
   run a single broker replica or accept duplicate scheduled work.
 - Production must run as the non-superuser `tessera_app` role. The init script creates it on a

@@ -1,0 +1,8 @@
+[Unit]
+Description=Tessera public network watchdog
+After=systemd-networkd.service
+Wants=systemd-networkd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tessera-net-watchdog.sh

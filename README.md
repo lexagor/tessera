@@ -32,8 +32,9 @@ Status: **live at `thetessera.xyz` with Auth0 login; billing is disabled and des
 Rust broker ships the authorize → broker → receipt → chain → verify loop with provider
 adapters, broker-observed proxy outcomes, authority transitions, revocation, KMS/HSM bridge
 signing, quotas, and 300+ tests. The control plane (`apps/api`) and tenant portal (`apps/portal`)
-cover OIDC sessions, environments, agent keys, actions, integrations, evidence packs, reviewer
-reports and share links, verification links, authority transitions, analytics, usage, and audit.
+cover OIDC sessions, environments, agent keys, actions, the human approval queue, integrations,
+evidence packs, reviewer reports and share links, verification links, authority transitions,
+analytics, usage, and audit.
 Agent Receipts v0.5 specification export, LangChain tool wrapping, and the MCP adapter are
 implemented. Agent keys can be owner-bound to an OIDC-authenticated human or use a short-lived
 per-call authority token. The broker validates issuer/audience, tenant/agent scope, expiry, and

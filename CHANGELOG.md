@@ -36,6 +36,20 @@
   denial, or one covering different arguments, is rejected). Metrics:
   `tessera_authorize_holds_total`, `tessera_approvals_{approved,rejected,expired}_total`.
 
+### Added — portal approval queue
+
+- New **Approvals** page (`/approvals`) for the holds introduced by `requiresApproval`: the
+  pending queue with the exact argument object being approved, the `argsHash` the credential will
+  bind to, the policy and version, the requesting agent and principal, the reason, and a live
+  expiry countdown. Owners and admins decide with an optional note (recorded in the signed
+  ledger); members can read but not decide; held calls that lapsed render as expired and cannot
+  be approved.
+- Deciding invalidates actions/analytics caches and links to the action created by the release.
+  Decisions surface `409` conflicts honestly ("another approver may have decided it, or the
+  window closed") and refresh the queue.
+- `action.approval_requested` now also produces an in-app notification
+  (`approvals-pending`, critical, with the soonest deadline) and a command-palette entry.
+
 ### Added
 
 - `tessera-verify` GitHub Action (`.github/actions/verify`) for verifying receipts and chains in

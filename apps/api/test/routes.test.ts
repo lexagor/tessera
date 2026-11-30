@@ -78,6 +78,25 @@ const broker = createServer(async (req: IncomingMessage, res: ServerResponse) =>
       outcomeRecorded: true,
     });
   }
+  if (url.pathname === "/v1/approvals" && req.method === "GET") {
+    return json(res, 200, {
+      items: [
+        {
+          actionId: "act_held_1",
+          status: "pending",
+          tool: "stripe.refunds.create",
+          resource: "stripe:refunds.create",
+          reason: "refund above the auto-approve threshold",
+          args: { charge: "ch_1", amount: 4900 },
+          argsHash: `0x${"ab".repeat(32)}`,
+          policyId: "refunds",
+          policyVersion: 2,
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        },
+      ],
+    });
+  }
   if (url.pathname === "/v1/policies" && req.method === "GET") {
     return json(res, 200, { items: [] });
   }
@@ -498,6 +517,7 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   assert.equal(notifications.status, 200);
   const notificationItems = ((await notifications.json()) as { items: Array<{ id: string }> }).items;
   assert.ok(notificationItems.some((item) => item.id === "integrations-attention"));
+  assert.ok(notificationItems.some((item) => item.id === "approvals-pending"));
 
   const search = await app.request(`/v1/search?environmentId=${environment.id}&q=stripe`, { headers: auth });
   assert.equal(search.status, 200);

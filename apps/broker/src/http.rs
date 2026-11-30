@@ -172,6 +172,8 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/v1/keys/:id", axum::routing::patch(update_key))
         .route("/v1/revoke", post(revoke_handler))
         .route("/v1/transitions", post(transition_handler))
+        .route("/v1/approvals", get(list_approvals_handler))
+        .route("/v1/approvals/:action_id", post(decide_approval_handler))
         .route("/v1/revocations", get(list_revocations))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
@@ -3006,6 +3008,75 @@ async fn transition_handler(
     Ok(Json(json!(event)))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovalListQuery {
+    /// `pending` (default), `approved`, `rejected`, `expired`, or `all`.
+    #[serde(default)]
+    status: Option<String>,
+}
+
+/// Holds for this tenant. Sweeps elapsed holds first so a caller never sees a stale
+/// `pending` window that can no longer be approved.
+async fn list_approvals_handler(
+    State(state): State<Arc<AppState>>,
+    Extension(Tenant(tenant)): Extension<Tenant>,
+    Query(query): Query<ApprovalListQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let status = match query.status.as_deref() {
+        None | Some("") | Some("pending") => Some(crate::approvals::ApprovalStatus::Pending),
+        Some("all") => None,
+        Some(other) => match other.parse::<crate::approvals::ApprovalStatus>() {
+            Ok(status) => Some(status),
+            Err(_) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    Json(
+                        json!({ "error": "status must be pending, approved, rejected, expired, or all" }),
+                    ),
+                ))
+            }
+        },
+    };
+    let items = state
+        .service
+        .list_approvals(&tenant, status)
+        .await
+        .map_err(map_error)?;
+    Ok(Json(json!({ "items": items })))
+}
+
+/// Decide a hold. Requires a full tenant key: a scoped agent key must never be able to
+/// approve its own action.
+async fn decide_approval_handler(
+    State(state): State<Arc<AppState>>,
+    Extension(Tenant(tenant)): Extension<Tenant>,
+    Path(action_id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<crate::authorize::ApprovalDecision>,
+) -> Result<Json<crate::authorize::ApprovalResult>, (StatusCode, Json<Value>)> {
+    if !keys_allowed(&state, &headers) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "not authorized to decide approvals" })),
+        ));
+    }
+    if body.approver.id.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({ "error": "approver.id is required (derive it from the verified session)" }),
+            ),
+        ));
+    }
+    let result = state
+        .service
+        .decide_approval(&tenant, &action_id, body)
+        .await
+        .map_err(map_error)?;
+    Ok(Json(result))
+}
+
 async fn list_revocations(
     State(state): State<Arc<AppState>>,
     Extension(Tenant(tenant)): Extension<Tenant>,
@@ -3115,6 +3186,8 @@ pub fn status_for(err: &BrokerError) -> StatusCode {
         BrokerError::NotFound(_) => StatusCode::NOT_FOUND,
         BrokerError::Invalid(_) => StatusCode::BAD_REQUEST,
         BrokerError::Throttled(_) => StatusCode::TOO_MANY_REQUESTS,
+        BrokerError::Conflict(_) => StatusCode::CONFLICT,
+        BrokerError::ApprovalRequired(_) => StatusCode::ACCEPTED,
         BrokerError::NotConfigured(_) => StatusCode::NOT_IMPLEMENTED,
         BrokerError::Issuer(_) => StatusCode::BAD_GATEWAY,
         BrokerError::Receipt(_) | BrokerError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -3128,6 +3201,18 @@ fn map_error(err: BrokerError) -> (StatusCode, Json<Value>) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": "internal error" })),
+        );
+    }
+    if let BrokerError::ApprovalRequired(hold) = &err {
+        // 202: policy permits the call, but nothing is minted until a human decides.
+        return (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "decision": "pending",
+                "error": "approval_required",
+                "message": hold.to_string(),
+                "approval": hold,
+            })),
         );
     }
     let status = status_for(&err);

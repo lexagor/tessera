@@ -324,6 +324,14 @@ pub async fn build_service(cfg: &BrokerConfig) -> Result<Arc<AuthorizeService>, 
             };
             store
         },
+        approvals: {
+            let store: Arc<dyn crate::approvals::ApprovalStore> = match &cfg.database_url {
+                Some(url) => Arc::new(crate::approvals_pg::PostgresApprovals::new(url)?),
+                None => Arc::new(crate::approvals::MemoryApprovals::new()),
+            };
+            store
+        },
+        approval_ttl_seconds: cfg.approval_ttl_seconds,
         remediation_policies: {
             let store: Arc<dyn crate::remediation::RemediationPolicyStore> = match &cfg.database_url
             {

@@ -53,6 +53,8 @@ fn service() -> Arc<AuthorizeService> {
         remediation_policies: std::sync::Arc::new(
             tessera_broker::remediation::MemoryRemediationPolicies::new(),
         ),
+        approvals: std::sync::Arc::new(tessera_broker::approvals::MemoryApprovals::new()),
+        approval_ttl_seconds: 900,
         tool_pins: std::sync::Arc::new(tessera_broker::tool_pins::MemoryToolPins::new()),
         alert_router: std::sync::Arc::new(tessera_broker::alerts::AlertRouter::new(
             std::sync::Arc::new(tessera_broker::alerts::MemoryAlertTargetStore::new()),

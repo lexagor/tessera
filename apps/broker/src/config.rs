@@ -173,6 +173,8 @@ pub struct BrokerConfig {
     pub agent_rate_limit_per_min: Option<u32>,
     /// Per-resource budgets (`resource=per_minute`), e.g. `stripe:refunds.create=10`.
     pub tool_rate_limits: Vec<(String, u32)>,
+    /// Default lifetime (seconds) of a human-approval hold. Hard-capped at 24h in the broker.
+    pub approval_ttl_seconds: u32,
     /// Default credential lifetime in seconds.
     pub default_credential_ttl_seconds: u32,
     /// Hard ceiling on credential lifetime in seconds.
@@ -277,6 +279,11 @@ impl BrokerConfig {
                 .ok()
                 .map(|raw| parse_tool_rate_limits(&raw))
                 .unwrap_or_default(),
+            approval_ttl_seconds: std::env::var("APPROVAL_TTL_SECONDS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(900),
             default_credential_ttl_seconds: std::env::var("DEFAULT_CREDENTIAL_TTL_SECONDS")
                 .ok()
                 .and_then(|s| s.parse().ok())

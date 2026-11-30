@@ -110,6 +110,24 @@ export interface GrantReceipt {
   attestation?: Record<string, unknown>;
 }
 
+/**
+ * A policy held the call for a human decision. Nothing was authorized: there is no receipt
+ * and no credential. Surface this to the operator (see `ApprovalRequiredError`), and do not
+ * execute the tool.
+ */
+export interface PendingApproval {
+  actionId: string;
+  status: "pending";
+  reason: string;
+  tool: string;
+  resource: string;
+  argsHash: string;
+  policyId: string;
+  policyVersion: number;
+  createdAt: string;
+  expiresAt: string;
+}
+
 export interface AuthorizeResult {
   decision: "allow" | "deny";
   reason: string;

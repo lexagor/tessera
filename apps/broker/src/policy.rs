@@ -50,6 +50,19 @@ pub struct ResourceGrant {
     /// top-level argument field (dotted access works for nested objects).
     #[serde(default)]
     pub condition: Option<String>,
+    /// Hold the request for an out-of-band human decision instead of issuing a credential.
+    /// Nothing is minted until an approver accepts; expiry is a deny. Omitted when false so
+    /// existing policy hashes do not change.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub requires_approval: bool,
+    /// How long an approval request stays actionable (seconds). `None`/`0` uses the broker's
+    /// `APPROVAL_TTL_SECONDS` ceiling for the hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_ttl_seconds: Option<u32>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Constraints evaluated against the tool-call arguments.
@@ -124,9 +137,32 @@ pub struct PolicyResult {
     pub resource: String,
     pub anomaly_score: f64,
     pub reason: String,
+    /// Set when the matched grant requires a human decision before a credential is issued.
+    /// `allow` remains true: policy permits the call, but execution is gated on approval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalRequirement>,
     /// Limits carried by the policy that produced this result (empty when none/deny).
     #[serde(skip)]
     pub limits: PolicyLimits,
+}
+
+/// A hold that must be resolved by an authenticated human before the grant is released.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRequirement {
+    /// Shown to the approver (and recorded in the signed request event).
+    pub reason: String,
+    /// Requested lifetime of the hold. `0` means "use the broker default".
+    pub ttl_seconds: u32,
+}
+
+impl ApprovalRequirement {
+    fn from_grant(grant: &ResourceGrant) -> Self {
+        Self {
+            reason: format!("grant '{}' requires human approval", grant.resource),
+            ttl_seconds: grant.approval_ttl_seconds.unwrap_or(0),
+        }
+    }
 }
 
 impl PolicyResult {
@@ -140,6 +176,7 @@ impl PolicyResult {
             resource: resource.to_string(),
             anomaly_score: 0.0,
             reason: reason.into(),
+            approval: None,
         }
     }
 
@@ -153,6 +190,7 @@ impl PolicyResult {
             resource: resource.to_string(),
             anomaly_score: 0.0,
             reason: reason.into(),
+            approval: None,
         }
     }
 }
@@ -283,6 +321,8 @@ pub fn demo_policy() -> Policy {
         version: 1,
         name: "Permissive demo policy".to_string(),
         grants: vec![ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: "*".to_string(),
             constraints: vec![],
             condition: None,
@@ -309,7 +349,14 @@ pub fn evaluate(policies: &[Policy], ctx: &PolicyContext) -> PolicyResult {
                         policy_hash: Some(policy.content_hash()),
                         resource: ctx.resource.clone(),
                         anomaly_score: 0.0,
-                        reason: format!("grant '{}' matched", grant.resource),
+                        reason: if grant.requires_approval {
+                            format!("grant '{}' matched; approval required", grant.resource)
+                        } else {
+                            format!("grant '{}' matched", grant.resource)
+                        },
+                        approval: grant
+                            .requires_approval
+                            .then(|| ApprovalRequirement::from_grant(grant)),
                         limits: policy.limits.clone(),
                     };
                 }
@@ -327,6 +374,11 @@ pub fn evaluate(policies: &[Policy], ctx: &PolicyContext) -> PolicyResult {
                             } else {
                                 format!("{} (advisory): {reason}", policy.mode.as_str())
                             },
+                            // An allow that violates the grant's own constraints is exactly
+                            // the call a human should see. Fail-open never bypasses approval.
+                            approval: grant
+                                .requires_approval
+                                .then(|| ApprovalRequirement::from_grant(grant)),
                             limits: policy.limits.clone(),
                         };
                     }
@@ -583,6 +635,8 @@ mod tests {
     #[test]
     fn shadow_modes_allow_with_an_advisory_reason() {
         let mut monitor = policy(vec![ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: "stripe:refunds.create".into(),
             constraints: vec![Constraint::MaxNumber {
                 field: "amount".into(),
@@ -599,6 +653,8 @@ mod tests {
         assert!(result.reason.contains("monitor (advisory)"));
 
         let mut recommend = policy(vec![ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: "stripe:refunds.create".into(),
             constraints: vec![Constraint::MaxNumber {
                 field: "amount".into(),
@@ -624,6 +680,8 @@ mod tests {
     #[test]
     fn allows_matching_resource() {
         let p = policy(vec![ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: "stripe:refunds.create".into(),
             constraints: vec![],
             condition: None,
@@ -636,6 +694,8 @@ mod tests {
     #[test]
     fn wildcard_provider_prefix() {
         let p = policy(vec![ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: "stripe:*".into(),
             constraints: vec![],
             condition: None,
@@ -646,6 +706,8 @@ mod tests {
     #[test]
     fn max_number_blocks_large_amounts() {
         let p = policy(vec![ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: "stripe:refunds.create".into(),
             constraints: vec![Constraint::MaxNumber {
                 field: "amount".into(),
@@ -668,6 +730,8 @@ mod tests {
     #[test]
     fn allowlist_and_prefix() {
         let p = policy(vec![ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: "aws:s3:GetObject".into(),
             constraints: vec![
                 Constraint::Allowlist {
@@ -716,6 +780,8 @@ mod tests {
     #[test]
     fn nested_field_lookup() {
         let p = policy(vec![ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: "x".into(),
             constraints: vec![Constraint::MaxNumber {
                 field: "a.b".into(),
@@ -729,6 +795,8 @@ mod tests {
 
     fn conditioned(resource: &str, condition: &str) -> Policy {
         policy(vec![ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: resource.into(),
             constraints: vec![],
             condition: Some(condition.into()),

@@ -133,5 +133,11 @@ export const openapi = {
     "/v1/authorize": { post: { summary: "Proxy an authorize call to the broker" } },
     "/v1/record": { post: { summary: "Proxy an outcome record to the broker" } },
     "/v1/proxy": { post: { summary: "Proxy a broker-held grant call" } },
+    "/v1/approvals": {
+      get: { summary: "List human-approval holds (pending by default)" },
+    },
+    "/v1/approvals/{actionId}": {
+      post: { summary: "Approve or reject a held action (owner/admin, approver from the session)" },
+    },
   },
 } as const;

@@ -64,6 +64,29 @@ async function request<T>(
   return body as T;
 }
 
+/// Pending (and recently decided) human-approval holds for an environment.
+export function listApprovals(
+  environment: EnvironmentWithKey,
+  status?: string,
+): Promise<{ items: Record<string, unknown>[] }> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  return request(`/v1/approvals${query}`, { method: "GET" }, environment);
+}
+
+/// Decide a hold. The caller must pass an approver derived from the verified session —
+/// never a client-supplied name.
+export function decideApproval(
+  environment: EnvironmentWithKey,
+  actionId: string,
+  body: { decision: "approve" | "reject"; approver: { id: string; approverType: string; method: string }; note?: string },
+): Promise<Record<string, unknown>> {
+  return request(
+    `/v1/approvals/${encodeURIComponent(actionId)}`,
+    { method: "POST", body: JSON.stringify(body) },
+    environment,
+  );
+}
+
 export async function createBrokerKey(
   tenant: string,
   name: string,

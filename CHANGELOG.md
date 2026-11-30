@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+### Security
+
+- **`ReceiptAnchor` access control.** Anchoring was permissionless: the `onlyTenant` modifier was
+  an empty TODO, so any account could append a Merkle root under any tenant id and
+  `verifyLatest` would accept an attacker-chosen batch. Anchoring is now permissioned — the
+  deployer is the anchor operator and may anchor for any tenant, and
+  `setTenantSigner(tenant, signer, bool)` grants (and revokes) a signer scoped to one tenant.
+  Admin handover is two-step (`transferAdmin` / `acceptAdmin`). Added `latestBatch`, richer
+  errors and events, and 9 access-control tests. Unauthorized anchoring now reverts instead of
+  corrupting a tenant's latest root.
+- Foundry build artifacts (`contracts/receipts/out`, `cache`) are no longer committed; CI builds
+  them. A stale committed artifact can no longer disagree with the source.
+
+### Added — receipt-bound human approval (`requiresApproval`)
+
+- Policy grants can set `requiresApproval` (and `approvalTtlSeconds`). When a grant matches, the
+  broker authorizes **nothing**: it writes a signed `approval.requested` event, stores a durable
+  hold (memory or Postgres, RLS-covered), and returns `202` with the pending action. No receipt,
+  no credential, nothing to execute with.
+- `POST /v1/approvals/:actionId` decides the hold. Approval releases the grant with the same
+  credential path, and the allow receipt binds an `approval` block: approver subject, method,
+  `approvedAt`, the `argsHash` the approver saw, and the `eventHash` of the signed
+  `approval.approved` ledger event. Rejection writes a signed `deny` record with the same
+  `actionId`; expiry and policy drift fail closed.
+- Single-winner enforcement: the pending→decided transition is atomic, so two approvers cannot
+  both mint a credential. Retried authorize calls reuse the existing hold.
+- `GET /v1/approvals`, `POST /v1/approvals/:actionId` in the control plane derive the approver
+  from the verified OIDC session (owner/admin only).
+- SDK: `AuthorizeResult` consumers now get a typed `ApprovalRequiredError` carrying the pending
+  action instead of a half-populated result.
+- Receipt schema: optional `approval` field with Rust and TypeScript validation (an approval on a
+  denial, or one covering different arguments, is rejected). Metrics:
+  `tessera_authorize_holds_total`, `tessera_approvals_{approved,rejected,expired}_total`.
+
+### Added
+
+- `tessera-verify` GitHub Action (`.github/actions/verify`) for verifying receipts and chains in
+  any CI workflow, with expected-signer enforcement, diff annotations, a job summary, and
+  fail-closed handling of malformed files. Dogfooded by `.github/workflows/verify-receipts.yml`,
+  which also asserts a tampered record is rejected. See `docs/github-action.md`.
+
 ### Added — P2 hardening follow-up
 
 - Control-plane RLS behind `CONTROL_PLANE_RLS`, with org/admin transaction helpers and tests.

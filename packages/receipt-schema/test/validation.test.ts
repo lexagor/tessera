@@ -70,3 +70,44 @@ test("rejects an unsupported schema version", () => {
   receipt.v = 3;
   assert.ok(validateReceipt(receipt as unknown as ReceiptV2).some((error) => error.includes("unsupported")));
 });
+
+// ── Approval binding ────────────────────────────────────────────────────────
+
+function withApproval(): ReceiptV2 {
+  const receipt = fixture();
+  receipt.approval = {
+    approver: "auth0|dana",
+    approverType: "human",
+    method: "oidc",
+    approvedAt: "2026-01-01T00:15:00Z",
+    argsHash: receipt.call.argsHash,
+    eventHash: `0x${"ab".repeat(32)}`,
+    note: "checked ticket SUP-114",
+  };
+  return receipt;
+}
+
+test("accepts an approval bound to the call arguments", () => {
+  assert.deepEqual(validateReceipt(withApproval()), []);
+});
+
+test("rejects an approval that covers different arguments", () => {
+  const receipt = withApproval();
+  receipt.approval!.argsHash = `0x${"11".repeat(32)}`;
+  assert.ok(
+    validateReceipt(receipt).some((error) => error.includes("approval.argsHash must match call.argsHash")),
+  );
+});
+
+test("rejects an approval on a denial record", () => {
+  const receipt = withApproval();
+  receipt.authorization.decision = "deny";
+  receipt.policy.decision = "deny";
+  assert.ok(validateReceipt(receipt).some((error) => error.includes("only valid on an allow")));
+});
+
+test("rejects a malformed approval event hash", () => {
+  const receipt = withApproval();
+  receipt.approval!.eventHash = "0xnotahash";
+  assert.ok(validateReceipt(receipt).some((error) => error.includes("approval.eventHash")));
+});

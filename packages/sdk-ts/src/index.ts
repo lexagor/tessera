@@ -1,4 +1,4 @@
-export { TesseraClient, createClient } from "./client.js";
+export { ApprovalRequiredError, TesseraClient, createClient } from "./client.js";
 export type { CallOptions } from "./client.js";
 export { hashResult, wrap, wrapFn, wrapProxy } from "./wrap.js";
 export type { ToolRunner, WrapOptions } from "./wrap.js";
@@ -8,6 +8,7 @@ export type {
   AgentMetadataInput,
   AuthorizeInput,
   AuthorizeResult,
+  PendingApproval,
   EphemeralCredential,
   CredentialMaterial,
   GrantReceipt,

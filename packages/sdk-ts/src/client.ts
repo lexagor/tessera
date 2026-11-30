@@ -2,6 +2,7 @@ import type {
   AnchorBatch,
   AuthorizeInput,
   AuthorizeResult,
+  PendingApproval,
   ChainVerification,
   ProposedPolicy,
   ProxyRequest,
@@ -20,6 +21,20 @@ export interface CallOptions {
    * Generate one per logical operation (e.g. `crypto.randomUUID()`).
    */
   idempotencyKey?: string;
+}
+
+/**
+ * Thrown when policy requires a human decision. The call was **not** executed and no
+ * credential was issued; retrying before the hold is decided is pointless, and executing
+ * the tool anyway would bypass the control.
+ */
+export class ApprovalRequiredError extends Error {
+  constructor(readonly approval: PendingApproval) {
+    super(
+      `approval required for action ${approval.actionId} until ${approval.expiresAt}`,
+    );
+    this.name = "ApprovalRequiredError";
+  }
 }
 
 /**
@@ -62,6 +77,14 @@ export class TesseraClient {
         ...(authorityToken ? { authorityToken } : {}),
       }),
     });
+    if (res.status === 202) {
+      // The broker holds the call for a human: no credential and no receipt exist yet.
+      const body = (await res.json()) as { approval?: PendingApproval };
+      if (!body.approval) {
+        throw new Error("tessera authorize: approval hold returned without a body");
+      }
+      throw new ApprovalRequiredError(body.approval);
+    }
     if (!res.ok) throw new Error(`tessera authorize failed: ${res.status}`);
     return (await res.json()) as AuthorizeResult;
   }

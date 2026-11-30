@@ -1048,6 +1048,21 @@ routes.post("/v1/authorize", async (c) => {
   const idempotencyKey = c.req.header("idempotency-key");
   try {
     const response = await broker.authorize(auth.environment, authorizeBody, idempotencyKey);
+    // A held action has no receipt yet: notify the humans instead of logging an action.
+    const approval = response.approval as Record<string, unknown> | undefined;
+    if (response.decision === "pending" && approval) {
+      void emitWebhook(auth.environment.org_id, "action.approval_requested", {
+        actionId: String(approval.actionId ?? ""),
+        environmentId: auth.environment.id,
+        agentId: parsed.data.agentId,
+        tool: parsed.data.tool,
+        resource: String(approval.resource ?? ""),
+        argsHash: String(approval.argsHash ?? ""),
+        reason: String(approval.reason ?? ""),
+        expiresAt: String(approval.expiresAt ?? ""),
+      });
+      return c.json(response, 202);
+    }
     await persistAction(auth.environment, response);
     return c.json(response);
   } catch (error) {
@@ -1595,6 +1610,92 @@ routes.post("/v1/reviews/:id/decision", requireRole("owner", "admin"), async (c)
     details: { reviewId: rows[0].id, note: body.data.note ?? null },
   });
   return c.json(rows[0]);
+});
+
+// ── Human approval gate ────────────────────────────────────────────────────
+//
+// A policy may hold an action for an authenticated human. Unlike the post-hoc review
+// queue above, nothing is executed until the hold is decided, and the approver identity is
+// taken from the verified session — never from the request body.
+
+const approvalStatuses = ["pending", "approved", "rejected", "expired", "all"];
+
+routes.get("/v1/approvals", async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "No environment");
+  const status = c.req.query("status") ?? "pending";
+  if (!approvalStatuses.includes(status)) {
+    return fail(c, 400, "invalid_request", "status must be pending, approved, rejected, expired, or all");
+  }
+  try {
+    return c.json(await broker.listApprovals(environment, status));
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(
+        error.body ?? { error: { code: "broker_error", message: error.message } },
+        error.status as 400,
+      );
+    }
+    throw error;
+  }
+});
+
+routes.post("/v1/approvals/:actionId", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "No environment");
+  const body = z
+    .object({
+      decision: z.enum(["approve", "reject"]),
+      note: z.string().max(512).optional(),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) {
+    return fail(c, 400, "invalid_request", "decision must be approve or reject");
+  }
+  const actionId = c.req.param("actionId");
+  try {
+    const result = await broker.decideApproval(environment, actionId, {
+      decision: body.data.decision,
+      // The approver is the signed-in human; the broker records this in the receipt and
+      // the signed ledger. A client cannot claim someone else approved.
+      approver: {
+        id: s.user.oidc_subject ?? s.user.id,
+        approverType: "human",
+        method: "oidc-session",
+      },
+      note: body.data.note,
+    });
+    await audit({
+      orgId: s.org.id,
+      actorUserId: s.user.id,
+      action: `action.approval_${body.data.decision === "approve" ? "approved" : "rejected"}`,
+      target: actionId,
+      details: { note: body.data.note ?? null, method: "oidc-session" },
+    });
+    // An approval releases the grant: record the now-authorized action in the action log.
+    const authorization = result.authorization as Record<string, unknown> | undefined;
+    if (authorization && authorization.receipt) {
+      await persistAction(environment, authorization);
+    }
+    void emitWebhook(s.org.id, "action.approval_decided", {
+      actionId,
+      environmentId: environment.id,
+      decision: body.data.decision,
+      approver: s.user.oidc_subject ?? s.user.id,
+      receiptId: String(result.receiptId ?? ""),
+    });
+    return c.json(result);
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(
+        error.body ?? { error: { code: "broker_error", message: error.message } },
+        error.status as 400,
+      );
+    }
+    throw error;
+  }
 });
 
 // ── Authority transitions ──────────────────────────────────────────────────

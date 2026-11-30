@@ -18,6 +18,8 @@ fn policy() -> Policy {
         version: 1,
         name: "Benchmark policy".into(),
         grants: vec![ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: "stripe:refunds.create".into(),
             constraints: vec![Constraint::MaxNumber {
                 field: "amount".into(),

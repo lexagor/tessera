@@ -317,6 +317,52 @@
       },
       "additionalProperties": false
     },
+    "approval": {
+      "type": "object",
+      "description": "Human approval that gated the action before a credential was issued.",
+      "required": [
+        "approver",
+        "approverType",
+        "method",
+        "approvedAt",
+        "argsHash",
+        "eventHash"
+      ],
+      "properties": {
+        "approver": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "approverType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "approvedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "argsHash": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{64}$"
+        },
+        "eventHash": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{64}$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "additionalProperties": false
+    },
     "outcome": {
       "type": "object",
       "required": [

@@ -80,6 +80,21 @@ export interface CredentialRef {
   issuanceId: string;
 }
 
+/** Human approval that gated the action before a credential was minted. */
+export interface ApprovalRef {
+  /** Subject of the approving identity (an IdP `sub`), not a display name. */
+  approver: string;
+  approverType: "human" | "service" | string;
+  /** How the approver authenticated: `oidc`, `api-key`, … */
+  method: string;
+  approvedAt: string;
+  /** The argument hash the approver saw; must equal `call.argsHash`. */
+  argsHash: string;
+  /** `eventHash` of the signed `approval.approved` ledger event. */
+  eventHash: string;
+  note?: string;
+}
+
 export interface OutcomeRef {
   status: "success" | "failure" | "denied" | "timeout" | "unknown" | string;
   source?: "broker_observed" | "agent_reported";
@@ -110,6 +125,8 @@ export interface ReceiptV2 extends Omit<Receipt, "v"> {
   intent: IntentRef;
   policy: PolicyRef;
   credential?: CredentialRef;
+  /** Present only when the policy required a human decision before issuance. */
+  approval?: ApprovalRef;
   outcome?: OutcomeRef;
   authorizationReceiptId?: string;
   attestation: AttestationRef;
@@ -271,6 +288,27 @@ export function validateReceipt(receipt: AnyReceipt): string[] {
     }
     if (rec.credential.singleUse !== rec.grant.singleUse) {
       errors.push("credential.singleUse must match grant.singleUse");
+    }
+  }
+  if (rec.approval) {
+    if (rec.authorization.decision !== "allow") {
+      errors.push("approval is only valid on an allow record");
+    }
+    if (!rec.approval.approver) errors.push("approval.approver is required");
+    if (!rec.approval.approverType) errors.push("approval.approverType is required");
+    if (!rec.approval.method) errors.push("approval.method is required");
+    if (!HASH_RE.test(rec.approval.argsHash)) {
+      errors.push("approval.argsHash must be a 32-byte hash");
+    }
+    if (!HASH_RE.test(rec.approval.eventHash)) {
+      errors.push("approval.eventHash must be a 32-byte hash");
+    }
+    // The approver approved these exact arguments: a mismatch is a substitution.
+    if (rec.approval.argsHash !== rec.call.argsHash) {
+      errors.push("approval.argsHash must match call.argsHash");
+    }
+    if (Number.isNaN(Date.parse(rec.approval.approvedAt))) {
+      errors.push("approval.approvedAt must be an RFC 3339 timestamp");
     }
   }
   if (rec.call.toolHash && !HASH_RE.test(rec.call.toolHash)) {

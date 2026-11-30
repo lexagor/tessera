@@ -326,6 +326,7 @@ mod cap_tests {
                     intent: None,
                     policy: None,
                     credential: None,
+                    approval: None,
                     outcome: None,
                     attestation: None,
                 },

@@ -163,6 +163,15 @@ Additional v2 fields (camelCase):
     "singleUse": true,
     "issuanceId": "grant_…"
   },
+  "approval": {
+    "approver": "auth0|65f2c1…",     // subject of the approving identity, not a display name
+    "approverType": "human",         // human | service
+    "method": "oidc",                // how the approver authenticated
+    "approvedAt": "2026-11-06T11:59:40Z",
+    "argsHash": "0x…",               // the arguments the approver saw; equals call.argsHash
+    "eventHash": "0x…",              // eventHash of the signed approval.approved ledger event
+    "note": "checked ticket SUP-114"
+  },
   "authorizationReceiptId": "0x…",  // payloadHash of the authorization record
   "outcome": {
     "status": "success",             // success | failure | denied | timeout | unknown
@@ -190,6 +199,26 @@ caller-reported.
 `credential.thumbprint` is a non-secret fingerprint over the issuer, resource, TTL, argument
 hash, and a non-secret issuance id. The broker never derives receipt fields from a bearer
 secret; opaque tokens fall back to a random issuance id.
+
+### Human approval binding
+
+A policy grant may set `requiresApproval`. The broker then mints nothing at request time: it
+records a signed `approval.requested` event in the tenant's key-event ledger, stores a durable
+hold, and answers `202` with the pending action. The allow record written **after** an
+authenticated approver accepts carries an `approval` block:
+
+- `approval.argsHash` must equal `call.argsHash`, so an approval can never be moved to different
+  arguments. Both the Rust validator and the TypeScript validator reject a mismatch.
+- `approval.eventHash` is the `eventHash` of the signed `approval.approved` ledger event, so the
+  receipt and the ledger point at the same decision. Recomputing the event hash requires the
+  broker key.
+- `approval.approver` is the subject from the verified IdP session. The control plane derives it
+  from the session; a client cannot name a different approver.
+- `approval` appears only on `allow` records. A rejection or an expiry writes a signed `deny`
+  record (with the same `actionId`) and mints no credential.
+
+An approval does not change the strength of the outcome: `outcome.source` still records whether
+the provider call was broker-observed or agent-reported.
 
 ### V2 verification
 

@@ -22,3 +22,42 @@ The broker signs each event with the broker key and links it to the previous eve
 The control plane exposes an admin-only `POST /v1/transitions` for operator-recorded
 step-ups and similar events. Do not use it to rewrite action history: transition records are
 append-only.
+
+## Human approval as a gate
+
+A policy grant may set `requiresApproval`. That turns step-up from a recorded event into an
+enforced gate: the broker authorizes nothing until an authenticated human decides.
+
+| Event | When |
+|---|---|
+| `approval.requested` | policy matched a grant that requires approval; a durable hold is created |
+| `approval.approved` | an authenticated approver accepted; the credential is then issued and the allow record binds `approval` |
+| `approval.rejected` | an approver refused, or the policy that justified the hold changed |
+| `approval.expired` | the hold's window elapsed undecided |
+
+Lifecycle and invariants:
+
+- **Nothing is minted at request time.** `POST /v1/authorize` answers `202` with
+  `{decision: "pending", approval: {...}}`; there is no credential and no receipt. A client
+  that ignores the hold cannot execute the tool, because there is nothing to execute with.
+- **The approver decides on `argsHash`.** The approved call is executed from the stored request,
+  not from a retry, so the arguments the human saw are the arguments that run. The released
+  record's `call.argsHash` equals `approval.argsHash`, and both validators enforce it.
+- **Single winner.** The pending→approved/rejected transition is atomic (a
+  `status = 'pending'` predicate in Postgres). A second decision returns `409` and mints no
+  second credential.
+- **Expiry, rejection and policy drift fail closed.** An elapsed hold cannot be approved. If the
+  policy content hash changed since the request, the hold is invalidated instead of released.
+- **Refusals are on record.** A rejection appends a signed `deny` record with the same
+  `actionId`, so "the broker refused this" is as exportable as "the broker allowed this".
+- **Retries dedupe.** A repeated authorize call for the same agent, tool and `argsHash` returns
+  the existing pending action instead of queueing a duplicate decision.
+
+`POST /v1/approvals/:actionId` (`{decision, note}`, owner/admin role) derives the approver from
+the verified OIDC session; the broker records that subject in the receipt and in the ledger.
+`GET /v1/approvals?status=pending` lists holds after sweeping elapsed ones. The broker endpoint
+also requires a full tenant key, so a scoped agent key cannot approve its own action.
+
+If issuance fails after an approval is consumed (for example, the provider is down), the hold is
+not silently retried. The action is re-requested and re-approved; that is deliberate, because a
+credential must never be minted from a stale human decision.

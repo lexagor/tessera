@@ -6,6 +6,7 @@
 //! chain as a linked `provider_attested` record.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -19,8 +20,9 @@ use tessera_broker::attestations::{
     hmac_sha256_hex, Provider, ProviderHeaders, ACTION_REFERENCE_PREFIX,
 };
 use tessera_broker::authorize::{AuthorizeRequest, AuthorizeService};
-use tessera_broker::chain::MemoryChainStore;
+use tessera_broker::chain::{AppendOutcome, ChainEntry, ChainStore, MemoryChainStore};
 use tessera_broker::config::StripeConfig;
+use tessera_broker::error::BrokerError;
 use tessera_broker::issuers::stripe::StripeIssuer;
 use tessera_broker::issuers::{CredentialMaterial, IssuerRegistry};
 use tessera_broker::netguard::EgressGuard;
@@ -67,6 +69,14 @@ fn service(api_base: String) -> Arc<AuthorizeService> {
 }
 
 fn service_with_secrets(api_base: String, secrets: Option<Arc<Envelope>>) -> Arc<AuthorizeService> {
+    service_with_chain(api_base, secrets, Arc::new(MemoryChainStore::new()))
+}
+
+fn service_with_chain(
+    api_base: String,
+    secrets: Option<Arc<Envelope>>,
+    chain: Arc<dyn ChainStore>,
+) -> Arc<AuthorizeService> {
     let signer =
         Arc::new(ReceiptSigner::from_hex_or_random(Some(TEST_KEY), 84532, ZERO_ADDR).unwrap());
     let mut keys = HashMap::new();
@@ -81,7 +91,7 @@ fn service_with_secrets(api_base: String, secrets: Option<Arc<Envelope>>) -> Arc
         issuers: Arc::new(issuers),
         authority: Default::default(),
         signer,
-        chain: Arc::new(MemoryChainStore::new()),
+        chain,
         telemetry: Arc::new(tessera_broker::telemetry::MemoryTelemetryStore::new()),
         anchor: None,
         anchors: Arc::new(tessera_broker::anchoring::MemoryAnchorStore::new()),
@@ -723,4 +733,92 @@ async fn an_unsupported_provider_is_rejected() {
             .contains("unsupported attestation provider"),
         "{payload}"
     );
+}
+
+/// A chain that reports one optimistic-append conflict, to prove a failed append does not
+/// burn the provider event id.
+struct ConflictOnceChain {
+    inner: MemoryChainStore,
+    fail_next: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl ChainStore for ConflictOnceChain {
+    async fn head_hash(&self, tenant: &str, agent: &str) -> Result<Option<String>, BrokerError> {
+        self.inner.head_hash(tenant, agent).await
+    }
+
+    async fn append(
+        &self,
+        tenant: &str,
+        agent: &str,
+        entry: ChainEntry,
+    ) -> Result<AppendOutcome, BrokerError> {
+        if self.fail_next.swap(false, Ordering::SeqCst) {
+            return Ok(AppendOutcome::Conflict);
+        }
+        self.inner.append(tenant, agent, entry).await
+    }
+
+    async fn find(
+        &self,
+        tenant: &str,
+        agent: &str,
+        payload_hash: &str,
+    ) -> Result<Option<tessera_broker::receipt::GrantReceipt>, BrokerError> {
+        self.inner.find(tenant, agent, payload_hash).await
+    }
+
+    async fn find_by_action_id(
+        &self,
+        tenant: &str,
+        action_id: &str,
+    ) -> Result<Option<ChainEntry>, BrokerError> {
+        self.inner.find_by_action_id(tenant, action_id).await
+    }
+
+    async fn chain(&self, tenant: &str, agent: &str) -> Result<Vec<ChainEntry>, BrokerError> {
+        self.inner.chain(tenant, agent).await
+    }
+
+    async fn len(&self, tenant: &str, agent: &str) -> Result<usize, BrokerError> {
+        self.inner.len(tenant, agent).await
+    }
+}
+
+#[tokio::test]
+async fn a_failed_append_keeps_the_event_retryable() {
+    let chain = Arc::new(ConflictOnceChain {
+        inner: MemoryChainStore::new(),
+        fail_next: AtomicBool::new(false),
+    });
+    let svc = service_with_chain(
+        spawn_upstream().await,
+        Some(Arc::new(Envelope::from_hex(ENV_KEY).unwrap())),
+        chain.clone(),
+    );
+    let (_auth, proxied) = authorize_and_proxy(&svc, "acme").await;
+    let key = echoed_idempotency_key(&proxied);
+    let token = endpoint_token(&svc, "acme").await;
+    let body = event_body(&key, "evt_retry", "refund.updated", "succeeded");
+    let headers = signed_headers(WEBHOOK_SECRET, now(), &body);
+
+    // The first delivery loses the head race.
+    chain.fail_next.store(true, Ordering::SeqCst);
+    let conflict = svc
+        .ingest_provider_event(&token, headers.clone(), &body)
+        .await
+        .unwrap_err();
+    assert!(conflict.to_string().contains("retry"), "{conflict}");
+    assert_eq!(svc.chain.chain("acme", "billing").await.unwrap().len(), 2);
+
+    // The provider retries: the event was released, so this is not a phantom duplicate.
+    let retried = svc
+        .ingest_provider_event(&token, headers, &body)
+        .await
+        .unwrap();
+    assert_eq!(retried.status, "recorded");
+    assert!(retried.receipt_id.is_some());
+    assert_eq!(svc.chain.chain("acme", "billing").await.unwrap().len(), 3);
+    assert!(svc.verify_chain("acme", "billing").await.unwrap());
 }

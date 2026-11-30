@@ -478,6 +478,16 @@ pub trait AttestationStore: Send + Sync {
     /// Record a provider event exactly once. Returns `false` when the event was already seen,
     /// so a replay is refused without touching the chain.
     async fn record_event(&self, event: RecordedEvent) -> Result<bool, BrokerError>;
+    /// Give back a claim taken by `record_event` when the receipt was not written. Without
+    /// this, a failed append would leave the event marked as seen and the provider's retry
+    /// would be reported as a duplicate that never happened.
+    async fn release_event(
+        &self,
+        tenant: &str,
+        provider: &str,
+        event_id: &str,
+    ) -> Result<(), BrokerError>;
+
     async fn events(&self, tenant: &str, limit: usize) -> Result<Vec<RecordedEvent>, BrokerError>;
     async fn migrate(&self) -> Result<(), BrokerError> {
         Ok(())
@@ -600,6 +610,26 @@ impl AttestationStore for MemoryAttestations {
         order.push(key.clone());
         events.insert(key, event);
         Ok(true)
+    }
+
+    async fn release_event(
+        &self,
+        tenant: &str,
+        provider: &str,
+        event_id: &str,
+    ) -> Result<(), BrokerError> {
+        let key = event_key(tenant, provider, event_id);
+        let mut events = self
+            .events
+            .lock()
+            .map_err(|_| BrokerError::Internal("attestation store poisoned".into()))?;
+        events.remove(&key);
+        let mut order = self
+            .order
+            .lock()
+            .map_err(|_| BrokerError::Internal("attestation store poisoned".into()))?;
+        order.retain(|existing| existing != &key);
+        Ok(())
     }
 
     async fn events(&self, tenant: &str, limit: usize) -> Result<Vec<RecordedEvent>, BrokerError> {

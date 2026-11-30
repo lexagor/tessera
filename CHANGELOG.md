@@ -37,6 +37,9 @@
 - Receipt schema (Rust and TypeScript): `provider_attested` source plus a required `attestation`
   block, rejected on every other source. Verifier and portal label such records
   `Level 1+ · provider-attested`. Metrics: `tessera_attestations_{accepted,rejected,duplicate}_total`.
+- A webhook that loses the optimistic-append race releases its event id, so the provider's
+  retry can append instead of being reported as a duplicate that never happened. Startup
+  migrations now include both attestation tables, and `migrations_postgres` asserts them.
 - Scope, stated plainly: Stripe only for now, because it is the only supported provider that
   echoes a broker-controlled reference in a signed event. See
   [`docs/provider-attestations.md`](docs/provider-attestations.md).

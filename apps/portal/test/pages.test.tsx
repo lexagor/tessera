@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { AnalyticsPage } from "../src/pages/Analytics";
 import { ApprovalsPage } from "../src/pages/Approvals";
+import { NotificationCenter } from "../src/components/NotificationCenter";
 import { IntegrationsPage } from "../src/pages/Integrations";
 import { LoginPage } from "../src/pages/Login";
 import { PublicEvidencePage } from "../src/pages/PublicEvidence";
@@ -436,5 +437,29 @@ describe("approvals queue", () => {
 
     expect(await screen.findByText("expired")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  });
+});
+
+// ── Notifications ───────────────────────────────────────────────────────────
+
+describe("notification center", () => {
+  test("scopes the request to the selected environment", async () => {
+    const fetchMock = vi.fn(async () => response({ items: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <QueryClientProvider client={queryClient()}>
+        <MemoryRouter>
+          <NotificationCenter />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([input]) =>
+          String(input) === "/v1/notifications?environmentId=env_1",
+        ),
+      ).toBe(true),
+    );
   });
 });

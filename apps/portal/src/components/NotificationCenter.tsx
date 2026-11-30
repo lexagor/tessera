@@ -51,7 +51,12 @@ export function NotificationCenter() {
 
   const query = useQuery({
     queryKey: ["notifications", environmentId],
-    queryFn: () => api<{ items: NotificationItem[] }>("/v1/notifications"),
+    // The API falls back to the org's *first* environment when no id is passed, so a workspace
+    // with several environments would show another environment's alerts.
+    queryFn: () =>
+      api<{ items: NotificationItem[] }>(
+        `/v1/notifications?environmentId=${encodeURIComponent(environmentId)}`,
+      ),
     enabled: Boolean(environmentId),
     refetchInterval: 60_000,
   });

@@ -23,7 +23,8 @@ const PAGES: PaletteResult[] = [
   { id: "page-agents", group: "Navigate", title: "Agents", subtitle: "Agent inventory and blast radius", href: "/agents", mark: "A" },
   { id: "page-integrations", group: "Navigate", title: "Integrations", subtitle: "Coverage and credential posture", href: "/integrations", mark: "I" },
   { id: "page-evidence", group: "Navigate", title: "Evidence", subtitle: "Framework coverage and reviewer packs", href: "/evidence", mark: "E" },
-  { id: "page-reviews", group: "Navigate", title: "Reviews", subtitle: "Human approval queue", href: "/reviews", mark: "R" },
+  { id: "page-approvals", group: "Navigate", title: "Approvals", subtitle: "Actions held for a human decision", href: "/approvals", mark: "A" },
+  { id: "page-reviews", group: "Navigate", title: "Reviews", subtitle: "Post-hoc review queue", href: "/reviews", mark: "R" },
   { id: "page-policies", group: "Navigate", title: "Policies", subtitle: "Trust ladder and policy versions", href: "/policies", mark: "P" },
   { id: "page-keys", group: "Navigate", title: "Agent keys", subtitle: "Credentials and rotation", href: "/keys", mark: "K" },
 ];

@@ -92,6 +92,56 @@ export interface AgentKey {
   delegated_name: string | null;
 }
 
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
+
+/**
+ * A policy hold. Nothing has been authorized: there is no receipt and no credential until an
+ * owner or admin decides. The stored `args` are shown so the approver can see exactly what they
+ * are approving; the `argsHash` is what the released receipt and credential are bound to.
+ */
+export interface ApprovalHold {
+  actionId: string;
+  agentId: string;
+  userId: string;
+  tool: string;
+  resource: string;
+  args: Record<string, unknown>;
+  argsHash: string;
+  intentHash: string;
+  policyId: string;
+  policyVersion: number;
+  policyHash: string;
+  reason: string;
+  createdAt: string;
+  expiresAt: string;
+  status: ApprovalStatus;
+  decidedAt?: string | null;
+  approver?: { id: string; approverType: string; method: string } | null;
+  note?: string | null;
+}
+
+export function listApprovals(status: ApprovalStatus | "all", environmentId?: string): Promise<{
+  items: ApprovalHold[];
+}> {
+  const params = new URLSearchParams({ status });
+  if (environmentId) params.set("environmentId", environmentId);
+  return api(`/v1/approvals?${params.toString()}`);
+}
+
+export function decideApproval(
+  actionId: string,
+  decision: "approve" | "reject",
+  options: { note?: string; environmentId?: string } = {},
+): Promise<{ actionId: string; status: string; receiptId?: string }> {
+  const query = options.environmentId
+    ? `?environmentId=${encodeURIComponent(options.environmentId)}`
+    : "";
+  return api(`/v1/approvals/${encodeURIComponent(actionId)}${query}`, {
+    method: "POST",
+    body: JSON.stringify({ decision, ...(options.note ? { note: options.note } : {}) }),
+  });
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,

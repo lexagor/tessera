@@ -1,28 +1,34 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { AnalyticsPage } from "../src/pages/Analytics";
+import { ApprovalsPage } from "../src/pages/Approvals";
 import { IntegrationsPage } from "../src/pages/Integrations";
 import { LoginPage } from "../src/pages/Login";
 import { PublicEvidencePage } from "../src/pages/PublicEvidence";
 import { PublicVerifyPage } from "../src/pages/PublicVerify";
 import { QuickstartPage } from "../src/pages/Quickstart";
 
+const workspaceMock = {
+  environmentId: "env_1",
+  setEnvironmentId: vi.fn(),
+  refresh: vi.fn(),
+  me: {
+    user: { id: "user_1", email: "dev@tessera.local", name: "Dev User" },
+    org: { id: "org_1", name: "Acme", slug: "acme", plan: "team" },
+    role: "owner" as "owner" | "admin" | "member" | "viewer",
+    environments: [
+      { id: "env_1", name: "Production", slug: "production", broker_tenant: "acme-production" },
+    ],
+  },
+};
+
 vi.mock("../src/App", () => ({
-  useWorkspace: () => ({
-    environmentId: "env_1",
-    setEnvironmentId: vi.fn(),
-    refresh: vi.fn(),
-    me: {
-      user: { id: "user_1", email: "dev@tessera.local", name: "Dev User" },
-      org: { id: "org_1", name: "Acme", slug: "acme", plan: "team" },
-      role: "owner",
-      environments: [{ id: "env_1", name: "Production", slug: "production", broker_tenant: "acme-production" }],
-    },
-  }),
+  useWorkspace: () => workspaceMock,
 }));
+
 
 function queryClient(): QueryClient {
   return new QueryClient({
@@ -312,5 +318,123 @@ describe("portal pages", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByText("Valid action record")).toBeInTheDocument();
+  });
+});
+
+// ── Approvals queue ─────────────────────────────────────────────────────────
+
+function approvalHold(overrides: Record<string, unknown> = {}) {
+  return {
+    actionId: "act_refund_1",
+    agentId: "billing-agent",
+    userId: "user_42",
+    tool: "stripe.refunds.create",
+    resource: "stripe:refunds.create",
+    args: { charge: "ch_123", amount: 4900 },
+    argsHash: `0x${"ab".repeat(32)}`,
+    intentHash: `0x${"cd".repeat(32)}`,
+    policyId: "refunds",
+    policyVersion: 8,
+    policyHash: `0x${"ef".repeat(32)}`,
+    reason: "refund above the auto-approve threshold",
+    createdAt: new Date(Date.now() - 60_000).toISOString(),
+    expiresAt: new Date(Date.now() + 9 * 60_000).toISOString(),
+    status: "pending",
+    decidedAt: null,
+    approver: null,
+    note: null,
+    ...overrides,
+  };
+}
+
+function renderApprovals() {
+  render(
+    <QueryClientProvider client={queryClient()}>
+      <MemoryRouter initialEntries={["/approvals"]}>
+        <Routes>
+          <Route path="/approvals" element={<ApprovalsPage />} />
+          <Route path="/actions/:actionId" element={<div>action detail</div>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe("approvals queue", () => {
+  afterEach(() => {
+    workspaceMock.me.role = "owner";
+  });
+
+  test("shows the exact arguments an approver is deciding on", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response({ items: [approvalHold()] })),
+    );
+    renderApprovals();
+
+    expect(await screen.findByText("stripe.refunds.create")).toBeInTheDocument();
+    const args = screen.getByLabelText("Action arguments");
+    expect(args.textContent).toContain('"amount": 4900');
+    expect(args.textContent).toContain('"charge": "ch_123"');
+    expect(screen.getByText(/refund above the auto-approve threshold/)).toBeInTheDocument();
+    expect(screen.getByText(/expires in \d+m/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+  });
+
+  test("approving posts the decision with a note and refreshes the queue", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/v1/approvals/act_refund_1")) {
+        return response({ actionId: "act_refund_1", status: "approved", receiptId: `0x${"11".repeat(32)}` });
+      }
+      return response({ items: [approvalHold()] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderApprovals();
+
+    fireEvent.change(await screen.findByLabelText("Decision note for stripe.refunds.create"), {
+      target: { value: "checked ticket SUP-114" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+
+    await waitFor(() => {
+      const posted = fetchMock.mock.calls.find(([input]) =>
+        String(input).startsWith("/v1/approvals/act_refund_1"),
+      );
+      expect(posted).toBeTruthy();
+      expect(String(posted?.[0])).toContain("environmentId=env_1");
+      expect(JSON.parse(String((posted?.[1] as RequestInit).body))).toEqual({
+        decision: "approve",
+        note: "checked ticket SUP-114",
+      });
+    });
+  });
+
+  test("members can read the queue but cannot decide", async () => {
+    workspaceMock.me.role = "member";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response({ items: [approvalHold()] })),
+    );
+    renderApprovals();
+
+    expect(await screen.findByText("stripe.refunds.create")).toBeInTheDocument();
+    expect(screen.getByText("Viewing only")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  });
+
+  test("an elapsed hold is shown as expired and cannot be approved", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        response({
+          items: [approvalHold({ expiresAt: new Date(Date.now() - 60_000).toISOString() })],
+        }),
+      ),
+    );
+    renderApprovals();
+
+    expect(await screen.findByText("expired")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
   });
 });

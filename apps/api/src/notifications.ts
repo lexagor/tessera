@@ -143,6 +143,31 @@ export async function buildNotifications(
   }
 
   try {
+    // Held actions are blocked work with a deadline: nothing is issued until a human decides.
+    const holds = await broker.listApprovals(environment, "pending");
+    const pendingHolds = Array.isArray(holds.items)
+      ? (holds.items as Array<Record<string, any>>).filter((hold) => hold.status === "pending")
+      : [];
+    if (pendingHolds.length > 0) {
+      const soonest = pendingHolds
+        .map((hold) => String(hold.expiresAt ?? ""))
+        .filter(Boolean)
+        .sort()[0];
+      items.push({
+        id: "approvals-pending",
+        severity: "critical",
+        title: `${pendingHolds.length} action${pendingHolds.length === 1 ? "" : "s"} held for approval`,
+        detail: "No credential is issued until an owner or admin approves or rejects the hold.",
+        href: "/approvals",
+        count: pendingHolds.length,
+        createdAt: soonest ?? null,
+      });
+    }
+  } catch {
+    // Notifications must not fail if the broker is temporarily unavailable.
+  }
+
+  try {
     const policies = await broker.listPolicies(environment);
     const shadow = Array.isArray(policies.items)
       ? (policies.items as Array<Record<string, any>>).filter(

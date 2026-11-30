@@ -175,11 +175,21 @@ Additional v2 fields (camelCase):
   "authorizationReceiptId": "0x…",  // payloadHash of the authorization record
   "outcome": {
     "status": "success",             // success | failure | denied | timeout | unknown
-    "source": "broker_observed",     // broker_observed | agent_reported
+    "source": "broker_observed",     // broker_observed | agent_reported | provider_attested
     "resultHash": "0x…",
     "errorClass": "ProviderError",
     "externalRef": "re_123",
-    "completedAt": "2026-11-06T12:00:05Z"
+    "completedAt": "2026-11-06T12:00:05Z",
+    // Present only for provider_attested outcomes:
+    "attestation": {
+      "provider": "stripe",
+      "method": "stripe-signature-hmac-sha256",
+      "eventId": "evt_1",
+      "eventType": "refund.updated",
+      "eventHash": "0x…",            // hash of the exact bytes the provider signed
+      "verifiedAt": "2026-11-06T12:00:06Z",
+      "attestsReceiptId": "0x…"      // the observed outcome this corroborates, if any
+    }
   },
   "attestation": {
     "signerKeyId": "0x…",
@@ -192,9 +202,17 @@ Additional v2 fields (camelCase):
 ```
 
 `outcome.source` distinguishes an outcome the broker observed while forwarding a grant
-(`broker_observed`) from one the agent supplied through `/v1/record` (`agent_reported`).
-Only broker-held grants can be observed directly; AWS/GitHub bearer credentials remain
-caller-reported.
+(`broker_observed`) from one the agent supplied through `/v1/record` (`agent_reported`), and
+from one the provider itself signed (`provider_attested`). Only broker-held grants can be
+observed directly; AWS/GitHub bearer credentials remain caller-reported.
+
+A `provider_attested` outcome is a **separate linked record**, not a rewrite of the broker's
+observation. It carries `authorizationReceiptId` (the authorization it belongs to) and
+`outcome.attestation.attestsReceiptId` (the observed outcome it corroborates, when one exists).
+The block is required for `provider_attested` and rejected on every other source, and
+`outcome.resultHash` must equal `attestation.eventHash` — so an attestation cannot be used to
+launder an unrelated result hash into a record. See
+[`provider-attestations.md`](provider-attestations.md) for the trust boundary.
 
 `credential.thumbprint` is a non-secret fingerprint over the issuer, resource, TTL, argument
 hash, and a non-secret issuance id. The broker never derives receipt fields from a bearer
@@ -218,7 +236,7 @@ authenticated approver accepts carries an `approval` block:
   record (with the same `actionId`) and mints no credential.
 
 An approval does not change the strength of the outcome: `outcome.source` still records whether
-the provider call was broker-observed or agent-reported.
+the provider call was broker-observed, agent-reported, or provider-attested.
 
 ### V2 verification
 

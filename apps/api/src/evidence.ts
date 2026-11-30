@@ -407,6 +407,7 @@ export async function buildEvidenceSummary(
            count(*) FILTER (WHERE verified IS TRUE)::int AS verified,
            count(*) FILTER (WHERE payload->'outcome'->'outcome'->>'source' IS NOT NULL)::int AS with_provenance,
            count(*) FILTER (WHERE payload->'outcome'->'outcome'->>'source' = 'broker_observed')::int AS broker_observed,
+           count(*) FILTER (WHERE payload->'outcome'->'outcome'->>'source' = 'provider_attested')::int AS provider_attested,
            count(DISTINCT agent_id)::int AS agents,
            count(DISTINCT policy_id) FILTER (WHERE policy_id IS NOT NULL AND policy_id <> '')::int AS policy_count
       FROM actions
@@ -558,6 +559,7 @@ export async function buildEvidenceSummary(
   const completed = Number(stats.completed ?? 0);
   const provenance = Number(stats.with_provenance ?? 0);
   const brokerObserved = Number(stats.broker_observed ?? 0);
+  const providerAttested = Number(stats.provider_attested ?? 0);
   const verified = Number(stats.verified ?? 0);
   const denied = Number(stats.denied ?? 0);
   const pendingReviews = Number(reviewStats.pending ?? 0);
@@ -840,6 +842,11 @@ export async function buildEvidenceSummary(
       "Evidence coverage maps available records to framework controls; it is not a certification or legal opinion.",
       "A receipt proves the broker signed the record; it does not prove the underlying provider executed correctly.",
       "The downloaded archive can be verified offline with the open `tessera-verify` CLI.",
+      ...(providerAttested > 0
+        ? [
+            `${providerAttested} record${providerAttested === 1 ? "" : "s"} carry a provider-signed event; that strengthens the broker's own observation but still only proves what the provider asserted.`,
+          ]
+        : []),
       ...(brokerObserved === 0 && completed > 0
         ? ["Direct bearer and AWS outcomes are agent-reported; proxy broker-held grants to add broker-observed evidence."]
         : []),

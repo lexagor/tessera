@@ -97,6 +97,47 @@ const broker = createServer(async (req: IncomingMessage, res: ServerResponse) =>
       ],
     });
   }
+  if (url.pathname === "/v1/attestation-endpoints" && req.method === "GET") {
+    return json(res, 200, {
+      items: [
+        {
+          id: "att_1",
+          provider: "stripe",
+          toleranceSeconds: 300,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+  }
+  if (url.pathname === "/v1/attestation-endpoints" && req.method === "POST") {
+    const admin = req.headers["x-tessera-admin"];
+    if (admin !== "test-admin-token") {
+      return json(res, 403, { error: "not authorized to configure attestation endpoints" });
+    }
+    return json(res, 200, {
+      id: "att_2",
+      provider: "stripe",
+      path: "/v1/providers/tok_one_time",
+    });
+  }
+  if (url.pathname === "/v1/attestation-endpoints/att_1" && req.method === "DELETE") {
+    return json(res, 200, { status: "revoked", id: "att_1" });
+  }
+  if (url.pathname === "/v1/attestation-events") {
+    return json(res, 200, {
+      items: [
+        {
+          tenant: "acme",
+          provider: "stripe",
+          eventId: "evt_1",
+          eventHash: `0x${"cd".repeat(32)}`,
+          actionId: liveActionId,
+          outcome: "accepted",
+          receivedAt: new Date().toISOString(),
+        },
+      ],
+    });
+  }
   if (url.pathname === "/v1/policies" && req.method === "GET") {
     return json(res, 200, { items: [] });
   }
@@ -160,6 +201,8 @@ process.env.NODE_ENV = "test";
 process.env.DATABASE_URL = databaseUrl ?? "postgres://unused";
 process.env.AUTH_DEV_MODE = "1";
 process.env.BROKER_DEMO_ALLOW = "1";
+process.env.BROKER_ADMIN_TOKEN = "test-admin-token";
+process.env.BROKER_PUBLIC_URL = "https://broker.example";
 process.env.BROKER_URL = `http://127.0.0.1:${brokerPort}`;
 process.env.PUBLIC_BASE_URL = "http://localhost:5173";
 process.env.VERIFY_BASE_URL = "https://verify.example";
@@ -518,6 +561,46 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   const notificationItems = ((await notifications.json()) as { items: Array<{ id: string }> }).items;
   assert.ok(notificationItems.some((item) => item.id === "integrations-attention"));
   assert.ok(notificationItems.some((item) => item.id === "approvals-pending"));
+
+  // Provider attestations: the secret goes to the broker and never comes back.
+  const endpoints = await app.request(`/v1/attestation-endpoints?environmentId=${environment.id}`, {
+    headers: auth,
+  });
+  assert.equal(endpoints.status, 200);
+  const endpointItems = ((await endpoints.json()) as { items: Array<Record<string, unknown>> }).items;
+  assert.equal(endpointItems[0]?.id, "att_1");
+  assert.equal(endpointItems[0]?.secret, undefined);
+
+  const created = await app.request(`/v1/attestation-endpoints?environmentId=${environment.id}`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ provider: "stripe", secret: "whsec_test_webhook_secret" }),
+  });
+  assert.equal(created.status, 200);
+  const createdBody = (await created.json()) as { url: string; secret?: string };
+  assert.equal(createdBody.url, "https://broker.example/v1/providers/tok_one_time");
+  assert.equal(createdBody.secret, undefined);
+
+  const badProvider = await app.request(`/v1/attestation-endpoints?environmentId=${environment.id}`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ provider: "github", secret: "whsec_test_webhook_secret" }),
+  });
+  assert.equal(badProvider.status, 400);
+
+  const revoked = await app.request(
+    `/v1/attestation-endpoints/att_1?environmentId=${environment.id}`,
+    { method: "DELETE", headers: auth },
+  );
+  assert.equal(revoked.status, 200);
+
+  const attestationEvents = await app.request(
+    `/v1/attestation-events?environmentId=${environment.id}`,
+    { headers: auth },
+  );
+  assert.equal(attestationEvents.status, 200);
+  const eventItems = ((await attestationEvents.json()) as { items: Array<{ outcome: string }> }).items;
+  assert.equal(eventItems[0]?.outcome, "accepted");
 
   const search = await app.request(`/v1/search?environmentId=${environment.id}&q=stripe`, { headers: auth });
   assert.equal(search.status, 200);

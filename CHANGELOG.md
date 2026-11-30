@@ -15,6 +15,32 @@
 - Foundry build artifacts (`contracts/receipts/out`, `cache`) are no longer committed; CI builds
   them. A stale committed artifact can no longer disagree with the source.
 
+### Added — provider-attested outcomes
+
+- A proxied call can now be corroborated by the **provider's own signature**. The broker stamps
+  `Idempotency-Key: tessera_<actionId>` on outbound Stripe calls, holds the webhook signing
+  secret (envelope-encrypted with `TENANT_SECRET_ENC_KEY`), and verifies provider events at a
+  token-addressed public endpoint (`POST /v1/providers/:token`) against the raw request bytes and
+  a timestamp window.
+- A verified, bound event appends a **new linked record** rather than rewriting the broker's
+  observation: `outcome.source = "provider_attested"`, `attestation.attestsReceiptId` naming the
+  observed outcome it corroborates, `resultHash` equal to the hash of the exact signed payload.
+  Outcome lookups skip attestation records, so an attestation can never displace an observation.
+- Fail-closed throughout: providers that cannot echo a broker reference cannot be configured
+  (`501`); an event naming no action is stored as `unbound` with no receipt; replay is refused by
+  a `(tenant, provider, event_id)` primary key; another tenant's endpoint cannot attest your
+  action (`unbound`); bad signatures, tampered bodies, and stale timestamps write nothing.
+- Config is operator-only (unrestricted tenant key + `x-tessera-admin`); the URL token is
+  returned once and stored as a SHA-256 hash. Control plane: `GET/POST /v1/attestation-endpoints`,
+  `DELETE /v1/attestation-endpoints/:id`, `GET /v1/attestation-events` (owner/admin), with
+  `BROKER_PUBLIC_URL` used for the one-time webhook URL.
+- Receipt schema (Rust and TypeScript): `provider_attested` source plus a required `attestation`
+  block, rejected on every other source. Verifier and portal label such records
+  `Level 1+ · provider-attested`. Metrics: `tessera_attestations_{accepted,rejected,duplicate}_total`.
+- Scope, stated plainly: Stripe only for now, because it is the only supported provider that
+  echoes a broker-controlled reference in a signed event. See
+  [`docs/provider-attestations.md`](docs/provider-attestations.md).
+
 ### Added — receipt-bound human approval (`requiresApproval`)
 
 - Policy grants can set `requiresApproval` (and `approvalTtlSeconds`). When a grant matches, the

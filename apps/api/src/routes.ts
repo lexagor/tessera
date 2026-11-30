@@ -1698,6 +1698,133 @@ routes.post("/v1/approvals/:actionId", requireRole("owner", "admin"), async (c) 
   }
 });
 
+// ── Provider attestations ──────────────────────────────────────────────────
+//
+// A provider-attested outcome is signed by the provider, not by us. The webhook secret is
+// held by the broker and never returned; the control plane only ever sees the endpoint id
+// and the one-time public URL.
+
+const attestationProviders = ["stripe"] as const;
+
+routes.get("/v1/attestation-endpoints", async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return c.json({ items: [] });
+  try {
+    return c.json(await broker.listAttestationEndpoints(environment));
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(
+        error.body ?? { error: { code: "broker_error", message: error.message } },
+        error.status as 400,
+      );
+    }
+    throw error;
+  }
+});
+
+routes.post("/v1/attestation-endpoints", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const body = z
+    .object({
+      provider: z.enum(attestationProviders),
+      // The provider's webhook signing secret. Stored encrypted by the broker and never
+      // returned by any endpoint.
+      secret: z.string().min(16).max(512),
+      toleranceSeconds: z.number().int().min(30).max(86_400).optional(),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) {
+    return fail(
+      c,
+      400,
+      "invalid_request",
+      "provider must be stripe, and secret must be 16-512 characters",
+    );
+  }
+  try {
+    const created = await broker.createAttestationEndpoint(environment, body.data);
+    await audit({
+      orgId: s.org.id,
+      actorUserId: s.user.id,
+      action: "attestation.endpoint_created",
+      target: created.id,
+      // Never the secret: only what identifies the endpoint.
+      details: { provider: created.provider, environmentId: environment.id },
+    });
+    const base = (env.BROKER_PUBLIC_URL ?? env.BROKER_URL).replace(/\/$/, "");
+    return c.json({
+      id: created.id,
+      provider: created.provider,
+      // Shown once. Providers post to this URL; the token is not recoverable later.
+      url: `${base}${created.path}`,
+    });
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(
+        error.body ?? { error: { code: "broker_error", message: error.message } },
+        error.status as 400,
+      );
+    }
+    throw error;
+  }
+});
+
+routes.delete(
+  "/v1/attestation-endpoints/:id",
+  requireRole("owner", "admin"),
+  async (c) => {
+    const s = session(c);
+    const environment = await currentEnvironment(c, s);
+    if (!environment) return fail(c, 404, "not_found", "No environment");
+    const id = c.req.param("id");
+    try {
+      const result = await broker.revokeAttestationEndpoint(environment, id);
+      await audit({
+        orgId: s.org.id,
+        actorUserId: s.user.id,
+        action: "attestation.endpoint_revoked",
+        target: id,
+        details: { environmentId: environment.id },
+      });
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof broker.BrokerError) {
+        return c.json(
+          error.body ?? { error: { code: "broker_error", message: error.message } },
+          error.status as 400,
+        );
+      }
+      throw error;
+    }
+  },
+);
+
+routes.get("/v1/attestation-events", async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return c.json({ items: [] });
+  const limit = Number(c.req.query("limit") ?? 50);
+  try {
+    return c.json(
+      await broker.listAttestationEvents(
+        environment,
+        Number.isFinite(limit) ? Math.min(Math.max(limit, 1), 200) : 50,
+      ),
+    );
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(
+        error.body ?? { error: { code: "broker_error", message: error.message } },
+        error.status as 400,
+      );
+    }
+    throw error;
+  }
+});
+
 // ── Authority transitions ──────────────────────────────────────────────────
 
 routes.get("/v1/transitions", async (c) => {

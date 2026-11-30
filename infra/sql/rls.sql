@@ -22,7 +22,9 @@ DECLARE
         'api_keys',
         'anchors',
         'anchor_targets',
-        'approval_requests'
+        'approval_requests',
+        'provider_attestation_endpoints',
+        'provider_attestation_events'
     ];
 BEGIN
     FOREACH t IN ARRAY tables LOOP

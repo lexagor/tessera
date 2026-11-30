@@ -13,6 +13,9 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1),
   BROKER_URL: z.string().url().default("http://localhost:8787"),
   REDIS_URL: z.string().url().optional(),
+  /// Public base URL providers post webhooks to. Defaults to `BROKER_URL`; set it when the
+  /// broker is only reachable inside the network.
+  BROKER_PUBLIC_URL: z.string().url().optional(),
   BROKER_ADMIN_TOKEN: z.string().optional(),
   BROKER_ADMIN_KEY: z.string().optional(),
   BROKER_DEMO_ALLOW: bool,

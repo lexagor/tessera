@@ -194,7 +194,8 @@ pub struct ApprovalRef {
 #[serde(rename_all = "camelCase")]
 pub struct OutcomeRef {
     pub status: String,
-    /// Who observed the outcome: the broker (proxy mode) or the caller.
+    /// Who observed the outcome: the broker (proxy mode), the caller, or the provider
+    /// (`provider_attested`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,6 +205,36 @@ pub struct OutcomeRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_ref: Option<String>,
     pub completed_at: String,
+    /// Provider evidence behind a `provider_attested` outcome. Required for that source and
+    /// rejected on every other source, so an attestation cannot be implied by a label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<ProviderAttestationRef>,
+}
+
+/// The provider's own signature-backed claim about an outcome.
+///
+/// The broker verified `provider`'s signature over the exact event named by `event_hash`, using
+/// a secret the tenant never holds. `method` states which scheme was verified, so a reader knows
+/// what "attested" means for this record.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderAttestationRef {
+    /// Provider that signed the event, e.g. `stripe`.
+    pub provider: String,
+    /// Verification scheme, e.g. `stripe-signature-hmac-sha256`.
+    pub method: String,
+    /// The provider's event id (also the replay key).
+    pub event_id: String,
+    /// The provider's event type, e.g. `refund.updated`.
+    pub event_type: String,
+    /// Canonical hash of the exact payload the provider signed.
+    pub event_hash: String,
+    /// When the broker verified the signature.
+    pub verified_at: String,
+    /// The record this attestation corroborates, when the observed outcome was already
+    /// recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attests_receipt_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -829,11 +860,61 @@ pub fn validate_v2(receipt: &GrantReceipt) -> Result<(), BrokerError> {
     if let Some(outcome) = &receipt.outcome {
         require_len(&outcome.status, "outcome.status", 1, 32)?;
         if let Some(source) = &outcome.source {
-            if !matches!(source.as_str(), "broker_observed" | "agent_reported") {
+            if !matches!(
+                source.as_str(),
+                "broker_observed" | "agent_reported" | "provider_attested"
+            ) {
                 return Err(BrokerError::Invalid(
-                    "outcome.source must be broker_observed or agent_reported".into(),
+                    "outcome.source must be broker_observed, agent_reported, or provider_attested"
+                        .into(),
                 ));
             }
+        }
+        match (&outcome.source, &outcome.attestation) {
+            (Some(source), Some(attestation)) if source == "provider_attested" => {
+                require_len(&attestation.provider, "outcome.attestation.provider", 1, 64)?;
+                require_len(&attestation.method, "outcome.attestation.method", 1, 64)?;
+                require_len(&attestation.event_id, "outcome.attestation.eventId", 1, 200)?;
+                require_len(
+                    &attestation.event_type,
+                    "outcome.attestation.eventType",
+                    1,
+                    200,
+                )?;
+                require_hash(&attestation.event_hash, "outcome.attestation.eventHash")?;
+                require_len(
+                    &attestation.verified_at,
+                    "outcome.attestation.verifiedAt",
+                    1,
+                    64,
+                )?;
+                if chrono::DateTime::parse_from_rfc3339(&attestation.verified_at).is_err() {
+                    return Err(BrokerError::Invalid(
+                        "outcome.attestation.verifiedAt must be RFC 3339".into(),
+                    ));
+                }
+                if let Some(attested) = &attestation.attests_receipt_id {
+                    require_hash(attested, "outcome.attestation.attestsReceiptId")?;
+                }
+                if outcome.result_hash.as_deref() != Some(attestation.event_hash.as_str()) {
+                    return Err(BrokerError::Invalid(
+                        "provider_attested outcome.resultHash must equal the attested event hash"
+                            .into(),
+                    ));
+                }
+            }
+            (Some(_), Some(_)) => {
+                return Err(BrokerError::Invalid(
+                    "outcome.attestation is only valid when outcome.source is provider_attested"
+                        .into(),
+                ))
+            }
+            (Some(source), None) if source == "provider_attested" => {
+                return Err(BrokerError::Invalid(
+                    "provider_attested outcomes require outcome.attestation".into(),
+                ))
+            }
+            _ => {}
         }
         if !matches!(
             outcome.status.as_str(),

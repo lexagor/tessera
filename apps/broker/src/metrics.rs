@@ -47,6 +47,9 @@ pub struct Metrics {
     pub approvals_approved: AtomicU64,
     pub approvals_rejected: AtomicU64,
     pub approvals_expired: AtomicU64,
+    pub attestations_accepted: AtomicU64,
+    pub attestations_rejected: AtomicU64,
+    pub attestations_duplicate: AtomicU64,
 }
 
 static METRICS: OnceLock<Metrics> = OnceLock::new();
@@ -181,6 +184,15 @@ pub fn approval_rejected() {
 }
 pub fn approval_expired() {
     inc!(approvals_expired);
+}
+pub fn attestation_accepted() {
+    inc!(attestations_accepted);
+}
+pub fn attestation_rejected() {
+    inc!(attestations_rejected);
+}
+pub fn attestation_duplicate() {
+    inc!(attestations_duplicate);
 }
 
 /// Render the counters in Prometheus text exposition format.
@@ -372,6 +384,21 @@ pub fn render() -> String {
             "tessera_approvals_rejected_total",
             &m.approvals_rejected,
             "approvals rejected or invalidated",
+        ),
+        (
+            "tessera_attestations_accepted_total",
+            &m.attestations_accepted,
+            "provider attestations recorded on the chain",
+        ),
+        (
+            "tessera_attestations_rejected_total",
+            &m.attestations_rejected,
+            "provider events refused (bad signature, stale, unbound)",
+        ),
+        (
+            "tessera_attestations_duplicate_total",
+            &m.attestations_duplicate,
+            "provider events already recorded (replays)",
         ),
         (
             "tessera_approvals_expired_total",

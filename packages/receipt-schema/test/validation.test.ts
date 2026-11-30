@@ -111,3 +111,59 @@ test("rejects a malformed approval event hash", () => {
   receipt.approval!.eventHash = "0xnotahash";
   assert.ok(validateReceipt(receipt).some((error) => error.includes("approval.eventHash")));
 });
+
+function attested(overrides: Partial<NonNullable<NonNullable<ReceiptV2["outcome"]>["attestation"]>> = {}) {
+  const receipt = fixture();
+  const eventHash = `0x${"ab".repeat(32)}`;
+  receipt.outcome = {
+    status: "success",
+    source: "provider_attested",
+    resultHash: eventHash,
+    externalRef: "re_123",
+    completedAt: "2026-01-01T00:00:00Z",
+    attestation: {
+      provider: "stripe",
+      method: "stripe-signature-hmac-sha256",
+      eventId: "evt_1",
+      eventType: "refund.updated",
+      eventHash,
+      verifiedAt: "2026-01-01T00:00:01Z",
+      ...overrides,
+    },
+  };
+  receipt.call.resultHash = eventHash;
+  return receipt;
+}
+
+test("accepts a provider-attested outcome", () => {
+  assert.deepEqual(validateReceipt(attested()), []);
+});
+
+test("requires attestation evidence on a provider-attested outcome", () => {
+  const receipt = attested();
+  delete (receipt.outcome as { attestation?: unknown }).attestation;
+  assert.ok(validateReceipt(receipt).some((error) => error.includes("require outcome.attestation")));
+});
+
+test("rejects an attestation that promotes an unverified hash", () => {
+  const receipt = attested();
+  receipt.outcome!.resultHash = `0x${"cd".repeat(32)}`;
+  assert.ok(
+    validateReceipt(receipt).some((error) => error.includes("must equal the attested event hash")),
+  );
+});
+
+test("rejects attestation evidence on a merely observed outcome", () => {
+  const receipt = attested();
+  receipt.outcome!.source = "broker_observed";
+  assert.ok(
+    validateReceipt(receipt).some((error) =>
+      error.includes("only valid when outcome.source is provider_attested"),
+    ),
+  );
+});
+
+test("rejects a malformed attested event hash", () => {
+  const receipt = attested({ eventHash: "0xnot-a-hash" });
+  assert.ok(validateReceipt(receipt).some((error) => error.includes("eventHash must be a 32-byte hash")));
+});

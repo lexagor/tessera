@@ -99,6 +99,8 @@ fn service(store: PostgresChainStore) -> Arc<AuthorizeService> {
             tessera_broker::remediation::MemoryRemediationPolicies::new(),
         ),
         approvals: std::sync::Arc::new(tessera_broker::approvals::MemoryApprovals::new()),
+        attestations: std::sync::Arc::new(tessera_broker::attestations::MemoryAttestations::new()),
+        attestation_tolerance_seconds: 300,
         approval_ttl_seconds: 900,
         tool_pins: Arc::new(tessera_broker::tool_pins::MemoryToolPins::new()),
         alert_router: Arc::new(tessera_broker::alerts::AlertRouter::new(

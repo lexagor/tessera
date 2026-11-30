@@ -54,6 +54,9 @@ ALTER TABLE receipt_chain ADD COLUMN IF NOT EXISTS authorization_receipt_id TEXT
 CREATE INDEX IF NOT EXISTS receipt_chain_authorization_idx
     ON receipt_chain (tenant, agent, authorization_receipt_id)
     WHERE authorization_receipt_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS receipt_chain_action_idx
+    ON receipt_chain (tenant, ((receipt ->> 'actionId')))
+    WHERE (receipt ->> 'actionId') IS NOT NULL;
 "#;
 
 pub struct PostgresChainStore {
@@ -297,6 +300,7 @@ impl ChainStore for PostgresChainStore {
             "SELECT payload_hash, receipt FROM receipt_chain
               WHERE tenant = $1 AND agent = $2 AND authorization_receipt_id = $3
                 AND (receipt -> 'call' ->> 'resultHash') IS NOT NULL
+                AND coalesce(receipt -> 'outcome' ->> 'source', '') <> 'provider_attested'
               LIMIT 1",
         )
         .bind(tenant)
@@ -311,6 +315,7 @@ impl ChainStore for PostgresChainStore {
                   WHERE tenant = $1 AND agent = $2 AND prev_hash = $3
                     AND (receipt -> 'call' ->> 'resultHash') IS NOT NULL
                     AND (receipt ->> 'authorizationReceiptId') IS NULL
+                    AND coalesce(receipt -> 'outcome' ->> 'source', '') <> 'provider_attested'
                   LIMIT 1",
             )
             .bind(tenant)
@@ -322,6 +327,27 @@ impl ChainStore for PostgresChainStore {
             tx.commit().await.map_err(map)?;
             return row.map(decode_entry).transpose();
         }
+        tx.commit().await.map_err(map)?;
+        row.map(decode_entry).transpose()
+    }
+
+    async fn find_by_action_id(
+        &self,
+        tenant: &str,
+        action_id: &str,
+    ) -> Result<Option<ChainEntry>, BrokerError> {
+        let mut tx = crate::db::tenant_tx(&self.pool, tenant).await?;
+        let row = sqlx::query(
+            "SELECT payload_hash, receipt FROM receipt_chain
+              WHERE tenant = $1 AND (receipt ->> 'actionId') = $2
+                AND coalesce(receipt -> 'outcome' ->> 'source', '') <> 'provider_attested'
+              ORDER BY seq ASC LIMIT 1",
+        )
+        .bind(tenant)
+        .bind(action_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map)?;
         tx.commit().await.map_err(map)?;
         row.map(decode_entry).transpose()
     }

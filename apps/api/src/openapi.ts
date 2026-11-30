@@ -139,5 +139,17 @@ export const openapi = {
     "/v1/approvals/{actionId}": {
       post: { summary: "Approve or reject a held action (owner/admin, approver from the session)" },
     },
+    "/v1/attestation-endpoints": {
+      get: { summary: "List provider webhook endpoints (secrets are never returned)" },
+      post: {
+        summary: "Register a provider webhook endpoint; returns the one-time public URL",
+      },
+    },
+    "/v1/attestation-endpoints/{id}": {
+      delete: { summary: "Revoke a provider webhook endpoint" },
+    },
+    "/v1/attestation-events": {
+      get: { summary: "Provider events the broker accepted, left unbound, or deduplicated" },
+    },
   },
 } as const;

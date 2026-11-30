@@ -75,6 +75,20 @@ Machine-readable index with signers, levels, expiries, caveats, and SHA-256 hash
 <https://thetessera.xyz/proof/manifest.json>. A redacted format sample of the reviewer
 evidence pack is at <https://thetessera.xyz/proof/reviewer-pack-sample.html>.
 
+## Provider-attested outcomes
+
+A broker-observed outcome is signed by the broker. For providers that echo a broker-controlled
+reference in a signed event, the broker can go one step further: it stamps
+`Idempotency-Key: tessera_<actionId>` on the outbound call, holds the webhook signing secret,
+verifies the provider's own signature over the raw body, and appends a **separate** linked record
+with `outcome.source = "provider_attested"`. Two independent parties then sign the same action —
+the broker forwarded it, the provider confirmed what happened.
+
+Nothing is inferred: an event is accepted only if it names the broker's reference, replay is
+refused by `(provider, eventId)`, and an event that names no action is recorded as `unbound`
+with no receipt. Stripe is supported today; providers that cannot bind are rejected at
+configuration time. See [`docs/provider-attestations.md`](docs/provider-attestations.md).
+
 ## Verify receipts in CI
 
 Add the `tessera-verify` GitHub Action to any workflow and a tampered or wrongly-signed
@@ -249,6 +263,7 @@ Public documentation only. Operator, security-assessment, investor, and fundrais
 - [`docs/audit-brief.md`](docs/audit-brief.md) — submission-ready audit brief
 - [`docs/security-guarantees.md`](docs/security-guarantees.md) — provider-by-provider enforcement and evidence guarantees
 - [`docs/github-action.md`](docs/github-action.md) — verify receipts in CI and fail the build on tamper
+- [`docs/provider-attestations.md`](docs/provider-attestations.md) — provider-signed outcomes, binding rules, and limits
 - [`docs/trust-center.md`](docs/trust-center.md) — security posture and data handling
 - [`docs/webhooks.md`](docs/webhooks.md) — signed event delivery and retries
 - [`docs/authority-transitions.md`](docs/authority-transitions.md) — revocations, rotations, and step-ups

@@ -10,7 +10,10 @@ export interface TrustEntity {
 }
 
 export interface EnforcementView {
-  level: "Level 1" | "Level 2" | "Caller-asserted" | "Policy denial";
+  /// `Level 1+` is a broker-proxied call that additionally carries the provider's own
+  /// signature over the outcome — stronger than observation alone, still only the provider's
+  /// claim about itself.
+  level: "Level 1+" | "Level 1" | "Level 2" | "Caller-asserted" | "Policy denial";
   label: string;
   detail: string;
 }
@@ -128,10 +131,25 @@ export function buildTrustView(input: {
       id: "outcome",
       label: "Outcome",
       title: String(outcomeRef.status ?? "Not recorded"),
-      detail: String(outcomeRef.source ?? "No provenance"),
+      detail: describeSource(outcomeRef),
       hash: outcomeRef.resultHash,
       state: outcomeRef.status ? (outcomeRef.source ? "valid" : "warning") : "missing",
     },
+    ...(outcomeRef.attestation
+      ? [
+          {
+            id: "provider-attestation",
+            label: "Provider attestation",
+            title: `${String(outcomeRef.attestation.provider ?? "provider")} ${String(outcomeRef.attestation.eventType ?? "event")}`,
+            detail: [
+              String(outcomeRef.attestation.method ?? "signature verified"),
+              `event ${String(outcomeRef.attestation.eventId ?? "—")}`,
+            ].join(" · "),
+            hash: outcomeRef.attestation.eventHash,
+            state: "valid" as const,
+          },
+        ]
+      : []),
     {
       id: "signature",
       label: "Signature",
@@ -150,15 +168,37 @@ export function buildTrustView(input: {
       state: input.chainLength > 0 ? "valid" : "missing",
     });
   }
+  function describeSource(ref: Record<string, any>): string {
+    switch (ref.source) {
+      case "provider_attested":
+        return `Provider-signed event, signature verified by the broker${
+          ref.attestation?.attestsReceiptId ? ` · corroborates ${String(ref.attestation.attestsReceiptId)}` : ""
+        }`;
+      case "broker_observed":
+        return "Observed by the broker proxy";
+      case "agent_reported":
+        return "Reported by the agent, not verified against the provider";
+      default:
+        return String(ref.source ?? "No provenance");
+    }
+  }
+
   const decision = String(authorization.authorization?.decision ?? "unknown");
   const outcomeStatus = String(outcomeRef.status ?? "not recorded");
   const brokerObserved = outcomeRef.source === "broker_observed";
+  const providerAttested = outcomeRef.source === "provider_attested";
   const brokerHeld = credential.credentialType === "broker_grant" || Boolean(credential.thumbprint);
   const enforcement: EnforcementView = decision === "deny"
     ? {
         level: "Policy denial",
         label: "Denied by policy",
         detail: "The broker denied this exact call; no credential was issued and no provider call was made.",
+      }
+    : providerAttested
+    ? {
+        level: "Level 1+",
+        label: "Level 1+ · provider-attested",
+        detail: `The broker forwarded the call, and ${String(outcomeRef.attestation?.provider ?? "the provider")} separately signed an event confirming it.`,
       }
     : brokerObserved
     ? {

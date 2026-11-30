@@ -87,11 +87,19 @@ fn app(state: Arc<AppState>) -> Router {
 }
 
 fn state(keys: Arc<MemoryApiKeyStore>, demo_allow: bool) -> Arc<AppState> {
+    state_with_admin(keys, demo_allow, None)
+}
+
+fn state_with_admin(
+    keys: Arc<MemoryApiKeyStore>,
+    demo_allow: bool,
+    admin_token: Option<&str>,
+) -> Arc<AppState> {
     Arc::new(AppState {
         service: service(),
         keys,
         demo_allow,
-        admin_token: None,
+        admin_token: admin_token.map(str::to_string),
         rate_limit_per_min: None,
         public_rate_limit_per_min: None,
         rate_limiter: Arc::new(tessera_broker::ratelimit::MemoryRateLimiter::new()),
@@ -344,4 +352,98 @@ async fn public_routes_are_rate_limited() {
 
     // /healthz is never throttled (probes).
     assert_eq!(get("/healthz").await.unwrap().status(), StatusCode::OK);
+}
+
+// ── Approval holds are operator-only ────────────────────────────────────────
+//
+// A hold stores the argument object so an approver can see what they approve. A scoped agent
+// key must therefore not be able to list or decide holds.
+
+async fn approval_key(
+    keys: &MemoryApiKeyStore,
+    name: &str,
+    scope: tessera_broker::auth::KeyScope,
+) -> String {
+    use tessera_broker::auth::NewKeyOptions;
+    let (_, plaintext) = keys
+        .create(
+            "acme",
+            name,
+            None,
+            NewKeyOptions {
+                rate_limit_per_min: None,
+                scope,
+                expires_at: None,
+            },
+        )
+        .await
+        .unwrap();
+    plaintext
+}
+
+fn scoped_key() -> tessera_broker::auth::KeyScope {
+    tessera_broker::auth::KeyScope {
+        agents: vec!["billing-agent".into()],
+        resources: vec!["stripe:*".into()],
+        capabilities: vec!["authorize".into(), "proxy".into()],
+        proxy_paths: vec![],
+    }
+}
+
+#[tokio::test]
+async fn scoped_keys_cannot_list_or_decide_approval_holds() {
+    let keys = Arc::new(MemoryApiKeyStore::new());
+    let scoped = approval_key(&keys, "integration", scoped_key()).await;
+    let operator = approval_key(&keys, "operator", Default::default()).await;
+    let router = app(state_with_admin(keys, false, Some("admin-secret")));
+
+    let get = |token: &str| {
+        Request::builder()
+            .method("GET")
+            .uri("/v1/approvals")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let resp = router.clone().oneshot(get(&scoped)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    let resp = router.clone().oneshot(get(&operator)).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // A scoped key cannot decide a hold either, even with the operator token.
+    let decide = Request::builder()
+        .method("POST")
+        .uri("/v1/approvals/act_1")
+        .header("authorization", format!("Bearer {scoped}"))
+        .header("x-tessera-admin", "admin-secret")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "decision": "approve",
+                "approver": { "id": "auth0|dana", "approverType": "human", "method": "oidc" }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = router.clone().oneshot(decide).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // Operator key without the admin token is still refused: approval is two-key gated.
+    let no_admin = Request::builder()
+        .method("POST")
+        .uri("/v1/approvals/act_1")
+        .header("authorization", format!("Bearer {operator}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "decision": "approve",
+                "approver": { "id": "auth0|dana", "approverType": "human", "method": "oidc" }
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = router.clone().oneshot(no_admin).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }

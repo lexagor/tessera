@@ -82,7 +82,15 @@ export function decideApproval(
 ): Promise<Record<string, unknown>> {
   return request(
     `/v1/approvals/${encodeURIComponent(actionId)}`,
-    { method: "POST", body: JSON.stringify(body) },
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+      // The broker's approval endpoints are operator-only: a tenant key alone is not enough,
+      // so forward the admin token when the deployment has one.
+      headers: env.BROKER_ADMIN_TOKEN
+        ? { "x-tessera-admin": env.BROKER_ADMIN_TOKEN }
+        : {},
+    },
     environment,
   );
 }
@@ -247,7 +255,14 @@ export function appendTransition(
 ): Promise<Record<string, unknown>> {
   return request(
     "/v1/transitions",
-    { method: "POST", body: JSON.stringify(body) },
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+      // Operator-only endpoint, like /v1/approvals: forward the admin token when configured.
+      headers: env.BROKER_ADMIN_TOKEN
+        ? { "x-tessera-admin": env.BROKER_ADMIN_TOKEN }
+        : {},
+    },
     environment,
   );
 }

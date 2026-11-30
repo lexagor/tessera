@@ -407,6 +407,15 @@ fn denied_capability(capability: &str) -> (StatusCode, Json<Value>) {
 }
 
 /// Whether the caller's key is allowed to touch a specific agent's data.
+/// Approval holds are operator state: they carry stored arguments for every agent in the
+/// tenant. A scoped agent key must not be able to read or decide them.
+fn operator_key(scope: &Option<Extension<ApiKeyScope>>) -> bool {
+    match scope {
+        Some(Extension(ApiKeyScope(scope))) => scope.is_unrestricted(),
+        None => true,
+    }
+}
+
 fn agent_allowed(scope: &Option<Extension<ApiKeyScope>>, agent: &str) -> bool {
     match scope {
         Some(Extension(ApiKeyScope(scope))) => scope.allows_agent(agent),
@@ -3021,8 +3030,17 @@ struct ApprovalListQuery {
 async fn list_approvals_handler(
     State(state): State<Arc<AppState>>,
     Extension(Tenant(tenant)): Extension<Tenant>,
+    scope: Option<Extension<ApiKeyScope>>,
     Query(query): Query<ApprovalListQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !operator_key(&scope) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "approval holds require a full tenant key; scoped agent keys cannot read them",
+            })),
+        ));
+    }
     let status = match query.status.as_deref() {
         None | Some("") | Some("pending") => Some(crate::approvals::ApprovalStatus::Pending),
         Some("all") => None,
@@ -3051,10 +3069,19 @@ async fn list_approvals_handler(
 async fn decide_approval_handler(
     State(state): State<Arc<AppState>>,
     Extension(Tenant(tenant)): Extension<Tenant>,
+    scope: Option<Extension<ApiKeyScope>>,
     Path(action_id): Path<String>,
     headers: HeaderMap,
     Json(body): Json<crate::authorize::ApprovalDecision>,
 ) -> Result<Json<crate::authorize::ApprovalResult>, (StatusCode, Json<Value>)> {
+    if !operator_key(&scope) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "approval holds require a full tenant key; a scoped agent key cannot approve or reject",
+            })),
+        ));
+    }
     if !keys_allowed(&state, &headers) {
         return Err((
             StatusCode::FORBIDDEN,

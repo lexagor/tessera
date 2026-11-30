@@ -154,6 +154,16 @@ impl KeyScope {
         }
     }
 
+    /// True when the key carries no agent/resource/capability/path restrictions. Approval
+    /// holds contain stored arguments, so only operator (unrestricted) tenant keys may read or
+    /// decide them.
+    pub fn is_unrestricted(&self) -> bool {
+        self.resources.is_empty()
+            && self.agents.is_empty()
+            && self.capabilities.is_empty()
+            && self.proxy_paths.is_empty()
+    }
+
     pub fn allows_resource(&self, resource: &str) -> bool {
         self.resources.is_empty()
             || self

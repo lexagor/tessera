@@ -8,6 +8,10 @@ yanked = "warn"
 ignore = [
   # Transitive via cel-interpreter; upstream has no fixed release. Recorded as accepted risk.
   "RUSTSEC-2024-0436",
+  # chrono is flagged `unmaintained` with no patched release and no drop-in replacement. It is
+  # used for RFC 3339 parsing and timestamps, not for arithmetic on untrusted durations.
+  # Accepted risk; revisit if a maintained replacement (or a chrono fork) is adopted.
+  "RUSTSEC-2026-0543",
 ]
 
 [licenses]

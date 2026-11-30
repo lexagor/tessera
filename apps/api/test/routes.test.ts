@@ -470,7 +470,17 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   assert.equal(slack.status, 201);
   assert.equal(((await slack.json()) as { integration: { status: string } }).integration.status, "needs_attention");
 
-  const analytics = await app.request(`/v1/analytics?range=14d&environmentId=${environment.id}`, { headers: auth });
+  // Anchor the window on the fixture receipt instead of wall-clock time: the fixture's `ts` is
+  // fixed, so a relative range silently empties the totals as the calendar moves.
+  const receiptDay = (offsetDays: number): string => {
+    const day = new Date(String(fixture.receipt.ts));
+    day.setUTCDate(day.getUTCDate() + offsetDays);
+    return day.toISOString();
+  };
+  const analytics = await app.request(
+    `/v1/analytics?since=${receiptDay(-1)}&until=${receiptDay(1)}&environmentId=${environment.id}`,
+    { headers: auth },
+  );
   assert.equal(analytics.status, 200);
   const analyticsBody = (await analytics.json()) as {
     totals: { actions: number; verified: number; agents: number };

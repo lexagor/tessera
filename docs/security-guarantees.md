@@ -57,9 +57,11 @@ rather than documenting it afterwards. It is enforced in the broker:
   identity was not itself compromised, or that the approval is lawful. It proves the broker
   recorded a named, authenticated subject approving these exact arguments within the window.
 - **The hold stores the argument object**, because an approver has to see what they are
-  approving. `GET /v1/approvals` therefore requires a full tenant key (not a scoped agent key),
-  and the signed evidence carries only `argsHash`. The `202` returned to the agent contains the
-  hash and never the stored object.
+  approving. Reading or deciding a hold therefore requires an **unrestricted** tenant key — a
+  scoped agent key is refused with `403` even if it has the `read` capability — and deciding one
+  additionally requires the broker's operator (`x-tessera-admin`) token. The signed evidence
+  carries only `argsHash`, and the `202` returned to the agent contains the hash and never the
+  stored object.
 
 ## Important nuances
 

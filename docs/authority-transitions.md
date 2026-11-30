@@ -55,8 +55,11 @@ Lifecycle and invariants:
 
 `POST /v1/approvals/:actionId` (`{decision, note}`, owner/admin role) derives the approver from
 the verified OIDC session; the broker records that subject in the receipt and in the ledger.
-`GET /v1/approvals?status=pending` lists holds after sweeping elapsed ones. The broker endpoint
-also requires a full tenant key, so a scoped agent key cannot approve its own action.
+`GET /v1/approvals?status=pending` lists holds after sweeping elapsed ones.
+
+Both broker endpoints are operator-gated: they require an unrestricted tenant key (a scoped
+agent key gets `403`, so an agent cannot approve its own action) and deciding also requires the
+broker's `x-tessera-admin` operator token. The control plane supplies both.
 
 If issuance fails after an approval is consumed (for example, the provider is down), the hold is
 not silently retried. The action is re-requested and re-approved; that is deliberate, because a

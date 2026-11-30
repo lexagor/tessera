@@ -304,6 +304,7 @@ impl AuthorizeService {
         self.chain_checkpoints.migrate().await?;
         self.tool_pins.migrate().await?;
         self.approvals.migrate().await?;
+        self.attestations.migrate().await?;
         Ok(())
     }
 
@@ -1452,8 +1453,9 @@ impl AuthorizeService {
             payload_hash: crate::receipt::payload_hash_hex(&receipt)?,
             receipt,
         };
-        match self.chain.append(tenant, &agent, entry.clone()).await? {
-            AppendOutcome::Appended => {
+        let appended = self.chain.append(tenant, &agent, entry.clone()).await;
+        match appended {
+            Ok(AppendOutcome::Appended) => {
                 crate::metrics::attestation_accepted();
                 Ok(AttestationIngest {
                     status: "recorded".into(),
@@ -1465,9 +1467,36 @@ impl AuthorizeService {
                     detail: None,
                 })
             }
-            AppendOutcome::Conflict => Err(BrokerError::Conflict(
-                "chain head moved while recording the provider attestation; retry".into(),
-            )),
+            Ok(AppendOutcome::Conflict) => {
+                // Nothing was written, so the claim must not stand: otherwise the provider's
+                // retry is treated as a duplicate and this valid attestation is lost forever.
+                self.release_event_claim(tenant, event).await;
+                Err(BrokerError::Conflict(
+                    "chain head moved while recording the provider attestation; retry".into(),
+                ))
+            }
+            Err(error) => {
+                self.release_event_claim(tenant, event).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Give the event id back so a retry can re-attempt the append. Best effort: the original
+    /// error is what the caller sees, and a stuck claim is visible in `/v1/attestation-events`.
+    async fn release_event_claim(&self, tenant: &str, event: &ProviderEvent) {
+        if let Err(error) = self
+            .attestations
+            .release_event(tenant, &event.provider, &event.event_id)
+            .await
+        {
+            tracing::warn!(
+                tenant,
+                provider = %event.provider,
+                event_id = %event.event_id,
+                error = %error,
+                "could not release provider attestation claim; event will look like a duplicate"
+            );
         }
     }
 

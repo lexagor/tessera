@@ -201,6 +201,27 @@ impl AttestationStore for PostgresAttestations {
         Ok(result.rows_affected() > 0)
     }
 
+    async fn release_event(
+        &self,
+        tenant: &str,
+        provider: &str,
+        event_id: &str,
+    ) -> Result<(), BrokerError> {
+        let mut tx = crate::db::tenant_tx(&self.pool, tenant).await?;
+        sqlx::query(
+            "DELETE FROM provider_attestation_events
+              WHERE tenant = $1 AND provider = $2 AND event_id = $3",
+        )
+        .bind(tenant)
+        .bind(provider)
+        .bind(event_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map)?;
+        tx.commit().await.map_err(map)?;
+        Ok(())
+    }
+
     async fn events(&self, tenant: &str, limit: usize) -> Result<Vec<RecordedEvent>, BrokerError> {
         let mut tx = crate::db::tenant_tx(&self.pool, tenant).await?;
         let rows = sqlx::query(

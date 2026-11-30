@@ -57,6 +57,9 @@ async fn startup_migrates_every_store() {
         "tool_pins",
         "api_keys",
         "stripe_grants",
+        "approval_requests",
+        "provider_attestation_endpoints",
+        "provider_attestation_events",
     ] {
         let found: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
             .bind(table)

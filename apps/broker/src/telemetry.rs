@@ -228,6 +228,8 @@ pub fn propose(stats: &[FieldStat]) -> ProposedPolicy {
             }
         }
         grants.push(ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: resource.to_string(),
             constraints,
             condition: None,

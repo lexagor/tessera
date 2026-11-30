@@ -25,6 +25,9 @@ interface Policy {
     resource: string;
     condition?: string | null;
     constraints?: Constraint[];
+    /** Hold the call for an authenticated human instead of issuing a credential. */
+    requiresApproval?: boolean;
+    approvalTtlSeconds?: number;
   }>;
   fail_open: boolean;
   limits?: Record<string, unknown>;
@@ -314,6 +317,12 @@ export function PoliciesPage() {
                       <div>
                         <span className="tf-rule-resource">{grant.resource}</span>
                         {grant.condition ? <span className="tf-muted"> · CEL: {grant.condition}</span> : null}
+                        {grant.requiresApproval ? (
+                          <span className="tf-badge warn">
+                            requires human approval
+                            {grant.approvalTtlSeconds ? ` · ${grant.approvalTtlSeconds}s` : ""}
+                          </span>
+                        ) : null}
                       </div>
                       <div className="tf-rule-constraints">
                         {grant.constraints?.length

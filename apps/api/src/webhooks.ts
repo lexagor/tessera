@@ -10,6 +10,8 @@ export const WEBHOOK_EVENTS = [
   "action.created",
   "action.completed",
   "action.denied",
+  "action.approval_requested",
+  "action.approval_decided",
   "verification_link.created",
   "evidence_pack.created",
   "agent_key.created",

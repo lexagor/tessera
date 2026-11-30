@@ -32,7 +32,8 @@ data, and no production secrets are used during testing.
 ## 2. Scope
 
 **In scope:** `apps/broker` (Rust), ~8.7k LoC across 35 files, plus `contracts/receipts`
-(`ReceiptAnchor.sol`, 93 LoC) for cross-checking the on-chain Merkle convention.
+(`ReceiptAnchor.sol`, 129 LoC) for cross-checking the on-chain Merkle convention and the
+anchoring access-control model (operator + per-tenant signers).
 
 **Explicitly out of scope (or optional add-ons, §13):**
 - TypeScript SDK and portal (`packages/*`, `apps/portal`) — thin HTTP clients.
@@ -231,7 +232,7 @@ See §3. Entry points: `main.rs` (bootstrap + HTTP serve), `bootstrap.rs` (wirin
 | `tests/kms_signer.rs` | 2 | KMS bridge for receipts + anchors |
 | `tests/anchor_eth.rs` | 1 | deploy + anchor + `latestRoot` on anvil |
 | `tests/property.rs` | 6 | randomized invariant tests |
-| `forge test` | 5 | anchor contract + cross-language root |
+| `forge test` | 14 | anchor access control, signer registry, admin handover, Merkle proofs + cross-language root |
 
 ## Appendix C — Severity rubric
 

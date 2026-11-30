@@ -34,7 +34,7 @@ goals, following STRIDE-style categories. Living document.
 | T5 | Cross-tenant action / isolation escape | Per-tenant keys and policy namespaces; issuer scoping; no shared credential material |
 | T6 | MITM on agent↔broker | TLS at the public edge and private broker network; short-lived SDK tokens; receipt signing pins trust to the broker key. mTLS is not implemented yet. |
 | T7 | Policy engine DoS / latency spike | Cache decisions in Redis; bounded CEL evaluation time; redundancy; fail-closed |
-| T8 | Anomalous-but-authorized bulk action | Per-agent rate/cost budgets; anomaly detector on the graph; step-up for sensitive resources |
+| T8 | Anomalous-but-authorized bulk action | Per-agent rate/cost budgets; `requiresApproval` holds for sensitive resources (a real gate: nothing is minted until a human decides); per-resource budgets |
 | T9 | Telemetry corpus exfiltration | Aggregate-only exports by default; tenant-scoped access; no raw cross-tenant data |
 | T10 | Prompt-induced secret in logs/context | Never place raw secrets in model context or logs; log hashes only |
 
@@ -114,6 +114,12 @@ goals, following STRIDE-style categories. Living document.
   `MAX_CREDENTIAL_TTL_SECONDS` (3600) bound every issued credential at the single choke point
   in `authorize`; the GitHub issuer caps its reported TTL at GitHub's enforced one hour so the
   broker never over-claims.
+- **Human approval holds (`requiresApproval`).** A grant may require a human decision before
+  anything is minted. `APPROVAL_TTL_SECONDS` (default 900, hard ceiling 24h) bounds the hold;
+  expiry, rejection and a policy content change all deny. The approver is bound to the exact
+  argument hash, the decision is signed into the key-event ledger, and the pending→decided
+  transition is atomic so two approvers cannot both release a credential. See
+  [`authority-transitions.md`](authority-transitions.md).
 - **Per-resource budgets (`TOOL_RATE_LIMITS`).** `resource=per_minute` pairs meter provider
   blast radius (e.g. refunds) independently of the tenant/agent budgets. Only configured
   resources are metered, so bucket cardinality is bounded by config, not request input.

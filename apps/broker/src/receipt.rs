@@ -56,6 +56,10 @@ pub struct GrantReceipt {
     /// The issued credential and its non-secret fingerprint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<CredentialRef>,
+    /// Human approval that gated this action. Present only when the policy required one and
+    /// an authenticated approver accepted; absent on ungated actions and on denials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalRef>,
     /// Post-execution outcome; absent on a pre-execution authorization record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<OutcomeRef>,
@@ -164,6 +168,26 @@ pub struct CredentialRef {
     pub ttl_seconds: u32,
     pub single_use: bool,
     pub issuance_id: String,
+}
+
+/// A receipt-bound human approval. The approver decided on `args_hash`, and the signed
+/// ledger event `event_hash` commits to the request the broker held.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRef {
+    /// Subject of the approving identity (e.g. an OIDC `sub`), not a display name.
+    pub approver: String,
+    /// `human` or `service`.
+    pub approver_type: String,
+    /// How the approver authenticated: `oidc`, `api-key`, …
+    pub method: String,
+    pub approved_at: String,
+    /// The argument hash the approver saw. Must equal `call.argsHash`.
+    pub args_hash: String,
+    /// `eventHash` of the signed `approval.approved` ledger event.
+    pub event_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -535,6 +559,7 @@ pub fn new_receipt(
         intent: None,
         policy: None,
         credential: None,
+        approval: None,
         outcome: None,
         attestation: None,
     }
@@ -597,6 +622,33 @@ pub fn validate_v2(receipt: &GrantReceipt) -> Result<(), BrokerError> {
         .as_deref()
         .ok_or_else(|| BrokerError::Invalid("v2 receipt is missing actionId".into()))?;
     require_len(action_id, "actionId", 1, 128)?;
+    if let Some(approval) = &receipt.approval {
+        // An approval only ever accompanies an allow: a rejected/expired hold mints nothing.
+        if receipt.authorization.decision != "allow" {
+            return Err(BrokerError::Invalid(
+                "approval is only valid on an allow receipt".into(),
+            ));
+        }
+        require_len(&approval.approver, "approval.approver", 1, 256)?;
+        require_len(&approval.approver_type, "approval.approverType", 1, 32)?;
+        require_len(&approval.method, "approval.method", 1, 32)?;
+        require_hash(&approval.args_hash, "approval.argsHash")?;
+        require_hash(&approval.event_hash, "approval.eventHash")?;
+        // The approver approved these exact arguments; anything else is a substitution.
+        if approval.args_hash != receipt.call.args_hash {
+            return Err(BrokerError::Invalid(
+                "approval.argsHash must match call.argsHash".into(),
+            ));
+        }
+        if chrono::DateTime::parse_from_rfc3339(&approval.approved_at).is_err() {
+            return Err(BrokerError::Invalid(
+                "approval.approvedAt must be RFC 3339".into(),
+            ));
+        }
+        if let Some(note) = &approval.note {
+            require_len(note, "approval.note", 1, 512)?;
+        }
+    }
 
     let principal = receipt
         .principal

@@ -38,6 +38,10 @@ Agent Receipts v0.5 specification export, LangChain tool wrapping, and the MCP a
 implemented. Agent keys can be owner-bound to an OIDC-authenticated human or use a short-lived
 per-call authority token. The broker validates issuer/audience, tenant/agent scope, expiry, and
 single-use `jti`, supports `kid` key rotation, and records `verificationMethod: hmac-jwt`.
+A policy grant can also require **human approval** (`requiresApproval`): the broker then mints
+nothing until an authenticated approver accepts, and the released receipt binds that subject,
+the exact `argsHash` they approved, and the signed ledger event. Rejections and expiries are
+signed denials; nothing is minted on the way out.
 Auth0 is live; billing is intentionally disabled and design-partner evidence is the next distribution step.
 Pre-revenue; recruiting design partners.
 
@@ -69,6 +73,21 @@ are real signed records, not screenshots, and each page states what it does and 
 Machine-readable index with signers, levels, expiries, caveats, and SHA-256 hashes:
 <https://thetessera.xyz/proof/manifest.json>. A redacted format sample of the reviewer
 evidence pack is at <https://thetessera.xyz/proof/reviewer-pack-sample.html>.
+
+## Verify receipts in CI
+
+Add the `tessera-verify` GitHub Action to any workflow and a tampered or wrongly-signed
+record fails the build:
+
+```yaml
+- uses: lexagor/tessera/.github/actions/verify@main
+  with:
+    path: evidence/**/*.json
+    expected-signer: "0xc35374b171e3be80b62c7612479f4d65e519f4e6"
+```
+
+It installs the published verifier, verifies each record offline, annotates failures on the
+diff, and writes a summary table. See [`docs/github-action.md`](docs/github-action.md).
 
 ## Packages
 
@@ -228,6 +247,7 @@ Public documentation only. Operator, security-assessment, investor, and fundrais
 - [`docs/audit-readiness.md`](docs/audit-readiness.md) — scope, invariants, how to reproduce
 - [`docs/audit-brief.md`](docs/audit-brief.md) — submission-ready audit brief
 - [`docs/security-guarantees.md`](docs/security-guarantees.md) — provider-by-provider enforcement and evidence guarantees
+- [`docs/github-action.md`](docs/github-action.md) — verify receipts in CI and fail the build on tamper
 - [`docs/trust-center.md`](docs/trust-center.md) — security posture and data handling
 - [`docs/webhooks.md`](docs/webhooks.md) — signed event delivery and retries
 - [`docs/authority-transitions.md`](docs/authority-transitions.md) — revocations, rotations, and step-ups

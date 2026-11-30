@@ -9,6 +9,8 @@ pub mod alerts;
 pub mod alerts_pg;
 pub mod anchoring;
 pub mod anchoring_pg;
+pub mod approvals;
+pub mod approvals_pg;
 pub mod auth;
 pub mod auth_pg;
 pub mod authority;

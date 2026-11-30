@@ -21,7 +21,8 @@ DECLARE
         'revocations',
         'api_keys',
         'anchors',
-        'anchor_targets'
+        'anchor_targets',
+        'approval_requests'
     ];
 BEGIN
     FOREACH t IN ARRAY tables LOOP

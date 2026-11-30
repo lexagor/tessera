@@ -19,6 +19,7 @@ the provider boundary, what it can only record, and what it cannot prove.
 | `/v1/record` | None | **No** — the agent reports the result hash/status | — | Caller-reported | — | The agent reported an outcome bound to the authorization receipt |
 | Receipt chain | EIP-712 signed records | Hash-bound to the recorded fields | — | Mixed | — | Records are tamper-evident from the point of the signed/anchored evidence; they are not an immutable database |
 | Anchored Merkle root | External chain transaction | — | — | — | — | A batch existed with a given root by the anchor time; it does not prove semantic correctness of the provider call |
+| Human-approval hold (`requiresApproval`) | None until an approver accepts; then the same credential path as the row above | **Yes** — approval is bound to `argsHash` | **Yes** (released once) | Depends on the released path | Approver rejection/expiry mints nothing; an approved grant can be revoked | Policy required a human, this subject approved **these exact arguments**, and the approval is in the signed receipt and ledger |
 | Control plane | Org/environment scoping + Postgres RLS | — | — | — | Session/API-key revocation | The requested tenant scope is authorized by the API and enforced by control-plane RLS |
 
 ## Enforcement levels
@@ -40,6 +41,25 @@ Use these labels in reviews and demos. They describe the evidence path, not a ce
   tenant/agent binding, expiry, and `jti` replay; a token for agent A in environment A cannot
   authorize agent B. The replay cache is Redis-backed when `REDIS_URL` is configured and
   in-memory otherwise.
+
+## Human approval
+
+`requiresApproval` on a policy grant is the only path where a human decision gates execution
+rather than documenting it afterwards. It is enforced in the broker:
+
+- The request returns `202` and **no credential is issued**, so there is nothing to execute with.
+  Expiry is a deny, and a rejected or expired hold produces a signed `deny` record.
+- The approval is bound to the argument hash the approver saw. The released credential is
+  requested from the stored argument object, not from a client retry.
+- The approver subject is derived from the verified control-plane session, and the broker
+  endpoint itself requires a full tenant key — a scoped agent key cannot approve its own action.
+- What it does not prove: that the approver read the arguments carefully, that the approver's
+  identity was not itself compromised, or that the approval is lawful. It proves the broker
+  recorded a named, authenticated subject approving these exact arguments within the window.
+- **The hold stores the argument object**, because an approver has to see what they are
+  approving. `GET /v1/approvals` therefore requires a full tenant key (not a scoped agent key),
+  and the signed evidence carries only `argsHash`. The `202` returned to the agent contains the
+  hash and never the stored object.
 
 ## Important nuances
 

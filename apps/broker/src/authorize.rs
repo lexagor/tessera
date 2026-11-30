@@ -6,6 +6,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::anchoring::{AnchorRecord, AnchorStore, AnchorTarget, AnchorTargetStore, ClaimOutcome};
+use crate::approvals::{
+    ApprovalRequest, ApprovalStatus, ApprovalStore, Approver, PendingApproval, APPROVAL_APPROVED,
+    APPROVAL_EXPIRED, APPROVAL_REJECTED, APPROVAL_REQUESTED,
+};
 use crate::canonical;
 use crate::chain::{AppendOutcome, ChainEntry, ChainStore};
 use crate::error::BrokerError;
@@ -113,6 +117,33 @@ pub enum Decision {
     Deny,
 }
 
+/// An approver's decision on a hold.
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalDecision {
+    /// `approve` or `reject`.
+    pub decision: String,
+    /// The authenticated approver. The API must derive this from the OIDC session, never
+    /// from a client-supplied display name.
+    pub approver: Approver,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// The outcome of deciding a hold. `authorization` is present only on approval.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalResult {
+    pub action_id: String,
+    /// `approved` or `rejected`.
+    pub status: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<AuthorizeResponse>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthorizeResponse {
@@ -185,6 +216,10 @@ pub struct AuthorizeService {
     pub remediation_policies: Arc<dyn crate::remediation::RemediationPolicyStore>,
     /// Approved tool-definition pins (rug-pull defense).
     pub tool_pins: Arc<dyn crate::tool_pins::ToolPinStore>,
+    /// Human-approval holds for policies that require one.
+    pub approvals: Arc<dyn ApprovalStore>,
+    /// Default lifetime (seconds) of an approval hold when the grant does not set one.
+    pub approval_ttl_seconds: u32,
     /// Per-agent chain checkpoints (head/count at archive time).
     pub chain_checkpoints: Arc<dyn crate::chain_checkpoints::ChainCheckpointStore>,
     /// Days before expiry at which API keys are reported/altered (0 disables).
@@ -259,15 +294,31 @@ impl AuthorizeService {
         self.remediation_policies.migrate().await?;
         self.chain_checkpoints.migrate().await?;
         self.tool_pins.migrate().await?;
+        self.approvals.migrate().await?;
         Ok(())
     }
 
     /// Evaluate policy and, if allowed, broker an ephemeral credential. Always returns a
     /// signed receipt (allow or deny), appended to the agent's chain.
+    ///
+    /// When the matched grant requires human approval the broker mints nothing: it records a
+    /// signed `approval.requested` event, stores a hold, and returns
+    /// [`BrokerError::ApprovalRequired`]. The approved call goes through
+    /// [`Self::decide_approval`].
     pub async fn authorize(
         &self,
         tenant: &str,
         req: AuthorizeRequest,
+    ) -> Result<AuthorizeResponse, BrokerError> {
+        self.authorize_inner(tenant, req, None).await
+    }
+
+    /// `approved` carries the already-decided hold when this call is releasing an approval.
+    async fn authorize_inner(
+        &self,
+        tenant: &str,
+        req: AuthorizeRequest,
+        approved: Option<&ApprovalRequest>,
     ) -> Result<AuthorizeResponse, BrokerError> {
         if !crate::auth::valid_agent_id(&req.agent_id) {
             return Err(BrokerError::Invalid(format!(
@@ -353,24 +404,37 @@ impl AuthorizeService {
 
         let args_hash = canonical::hash_json(&args);
         let intent_hash = canonical::keccak256_str(&req.intent);
-        let principal = self
-            .authority
-            .verify(
-                req.authority_token.as_deref(),
-                tenant,
-                &req.agent_id,
-                req.principal
-                    .as_ref()
-                    .map(|principal| principal.principal_id.as_str()),
-                req.principal
-                    .as_ref()
-                    .and_then(|principal| principal.principal_type.as_deref()),
-            )
-            .await?
-            .unwrap_or_else(|| principal_from(&req));
+        // Releasing a hold reuses the principal resolved at request time: the authority token
+        // was single-use, and the approver decided on *that* principal.
+        let principal = match approved {
+            Some(hold) => {
+                serde_json::from_value::<crate::receipt::PrincipalRef>(hold.principal.clone())
+                    .map_err(|e| {
+                        BrokerError::Internal(format!("stored approval principal is invalid: {e}"))
+                    })?
+            }
+            None => self
+                .authority
+                .verify(
+                    req.authority_token.as_deref(),
+                    tenant,
+                    &req.agent_id,
+                    req.principal
+                        .as_ref()
+                        .map(|principal| principal.principal_id.as_str()),
+                    req.principal
+                        .as_ref()
+                        .and_then(|principal| principal.principal_type.as_deref()),
+                )
+                .await?
+                .unwrap_or_else(|| principal_from(&req)),
+        };
         // The verified token subject (or the caller-asserted principal when no token is
         // configured) is the identity policy evaluates and the receipt binds as `user`.
-        let effective_user_id = principal.principal_id.clone();
+        let effective_user_id = match approved {
+            Some(hold) => hold.user_id.clone(),
+            None => principal.principal_id.clone(),
+        };
 
         let mut policies = self.policies.policies_for(tenant).await?;
         if policies.is_empty() {
@@ -418,13 +482,23 @@ impl AuthorizeService {
                     )));
                 }
             }
-            crate::metrics::authorize_allow();
+            // A gated call is neither an allow (nothing was minted) nor a deny.
+            if decision.approval.is_none() || approved.is_some() {
+                crate::metrics::authorize_allow();
+            }
         } else {
             crate::metrics::authorize_deny();
         }
 
-        let action_id = uuid::Uuid::new_v4().to_string();
-        let agent_meta = agent_meta_from(&req);
+        let action_id = match approved {
+            Some(hold) => hold.action_id.clone(),
+            None => uuid::Uuid::new_v4().to_string(),
+        };
+        let agent_meta = match approved {
+            Some(hold) => serde_json::from_value::<AgentRef>(hold.agent_meta.clone())
+                .map_err(|e| BrokerError::Internal(format!("stored agent meta is invalid: {e}")))?,
+            None => agent_meta_from(&req),
+        };
         let intent_ref = IntentRef {
             intent_hash: intent_hash.clone(),
             requested_scopes: req.requested_scopes.clone().unwrap_or_default(),
@@ -438,6 +512,49 @@ impl AuthorizeService {
             &resource,
             &args_hash,
         );
+
+        // Releasing an approval: the policy must still demand approval for this exact call,
+        // under the same policy content the approver saw. Anything else fails closed.
+        if let Some(hold) = approved {
+            if hold.args_hash != args_hash {
+                return Err(BrokerError::Denied(
+                    "approved arguments do not match the authorized arguments".into(),
+                ));
+            }
+            if hold.policy_hash != policy_ref.policy_hash {
+                self.invalidate_approval(tenant, hold, "policy content changed since approval")
+                    .await?;
+                return Err(BrokerError::Conflict(
+                    "policy changed since approval; re-request the action".into(),
+                ));
+            }
+            if decision.approval.is_none() {
+                return Err(BrokerError::Denied(
+                    "policy no longer requires approval for this action".into(),
+                ));
+            }
+        }
+
+        // Policy permits the call but requires a human decision: mint nothing. The hold is
+        // durable and the request event is signed into the ledger.
+        if decision.allow && decision.approval.is_some() && approved.is_none() {
+            let hold = self
+                .hold_for_approval(
+                    tenant,
+                    &req,
+                    &action_id,
+                    &effective_user_id,
+                    &resource,
+                    &args_hash,
+                    &intent_hash,
+                    &principal,
+                    &agent_meta,
+                    &decision,
+                )
+                .await?;
+            crate::metrics::authorize_hold();
+            return Err(BrokerError::ApprovalRequired(Box::new(hold)));
+        }
 
         if !decision.allow {
             let mut receipt = new_receipt(
@@ -553,6 +670,23 @@ impl AuthorizeService {
         receipt.intent = Some(intent_ref);
         receipt.policy = Some(policy_ref);
         receipt.credential = Some(credential_record);
+        if let Some(hold) = approved {
+            let approver = hold.approver.as_ref().ok_or_else(|| {
+                BrokerError::Internal("approved hold is missing its approver".into())
+            })?;
+            let event_hash = hold.decision_event_hash.clone().ok_or_else(|| {
+                BrokerError::Internal("approved hold is missing its ledger event".into())
+            })?;
+            receipt.approval = Some(crate::receipt::ApprovalRef {
+                approver: approver.id.clone(),
+                approver_type: approver.approver_type.clone(),
+                method: approver.method.clone(),
+                approved_at: hold.decided_at.clone().unwrap_or_else(now_ts),
+                args_hash: hold.args_hash.clone(),
+                event_hash,
+                note: hold.note.clone(),
+            });
+        }
         receipt.attestation = Some(attestation_ref(&self.signer));
         if let Some(attestation) = &mut receipt.attestation {
             attestation.timestamp = Some(receipt.ts.clone());
@@ -598,6 +732,466 @@ impl AuthorizeService {
             receipt_id: entry.payload_hash,
             action_id,
         })
+    }
+
+    /// Create (or reuse) the hold for an approval-gated call. Nothing is minted here.
+    #[allow(clippy::too_many_arguments)]
+    async fn hold_for_approval(
+        &self,
+        tenant: &str,
+        req: &AuthorizeRequest,
+        action_id: &str,
+        user_id: &str,
+        resource: &str,
+        args_hash: &str,
+        intent_hash: &str,
+        principal: &crate::receipt::PrincipalRef,
+        agent_meta: &AgentRef,
+        decision: &crate::policy::PolicyResult,
+    ) -> Result<PendingApproval, BrokerError> {
+        // A retried request must not fill the approver's queue with duplicates.
+        if let Some(existing) = self
+            .approvals
+            .find_pending(tenant, &req.agent_id, user_id, &req.tool, args_hash)
+            .await?
+        {
+            return Ok(PendingApproval::from_request(&existing));
+        }
+        let requirement = decision.approval.clone().ok_or_else(|| {
+            BrokerError::Internal("approval hold requested without a requirement".into())
+        })?;
+        let ttl = if requirement.ttl_seconds == 0 {
+            self.approval_ttl_seconds
+        } else {
+            requirement.ttl_seconds
+        }
+        .clamp(1, 86_400);
+        let credential_ttl = self
+            .default_ttl_seconds
+            .min(decision.limits.max_ttl_seconds.unwrap_or(u32::MAX))
+            .clamp(1, self.max_ttl_seconds.max(1));
+        let now = chrono::Utc::now();
+        let hold = ApprovalRequest {
+            tenant: tenant.to_string(),
+            action_id: action_id.to_string(),
+            agent_id: req.agent_id.clone(),
+            user_id: user_id.to_string(),
+            tool: req.tool.clone(),
+            resource: resource.to_string(),
+            intent: req.intent.clone(),
+            args: if req.args.is_null() {
+                serde_json::json!({})
+            } else {
+                req.args.clone()
+            },
+            args_hash: args_hash.to_string(),
+            intent_hash: intent_hash.to_string(),
+            requested_scopes: req.requested_scopes.clone().unwrap_or_default(),
+            risk_class: req.risk_class.clone(),
+            declared_purpose: req.declared_purpose.clone(),
+            tool_schema_hash: req.tool_schema_hash.clone(),
+            principal: serde_json::to_value(principal)
+                .map_err(|e| BrokerError::Internal(format!("serialize principal: {e}")))?,
+            agent_meta: serde_json::to_value(agent_meta)
+                .map_err(|e| BrokerError::Internal(format!("serialize agent meta: {e}")))?,
+            policy_id: decision.policy_id.clone(),
+            policy_version: decision.policy_version,
+            policy_hash: policy_ref(decision, &req.agent_id, user_id, resource, args_hash)
+                .policy_hash,
+            anomaly_score: decision.anomaly_score,
+            ttl_seconds: credential_ttl,
+            reason: requirement.reason,
+            created_at: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            expires_at: (now + chrono::Duration::seconds(ttl as i64))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            status: ApprovalStatus::Pending,
+            decided_at: None,
+            approver: None,
+            note: None,
+            decision_event_hash: None,
+        };
+        // Evidence first: if the ledger is unavailable the hold is refused, not silently
+        // created without a signed request event.
+        self.append_ledger_event(
+            tenant,
+            APPROVAL_REQUESTED,
+            action_id,
+            &req.tool,
+            "",
+            hold.ledger_details(),
+        )
+        .await?;
+        self.approvals.put(hold.clone()).await?;
+        Ok(PendingApproval::from_request(&hold))
+    }
+
+    /// Re-evaluate policy for a held action against current state.
+    async fn current_policy_decision(
+        &self,
+        tenant: &str,
+        hold: &ApprovalRequest,
+    ) -> Result<crate::policy::PolicyResult, BrokerError> {
+        let mut policies = self.policies.policies_for(tenant).await?;
+        if policies.is_empty() {
+            if let Some(p) = &self.demo_policy {
+                policies.push(p.clone());
+            }
+        }
+        if self.revocations.is_revoked(tenant, &hold.agent_id).await? {
+            return Ok(crate::policy::PolicyResult::deny(
+                "agent revoked",
+                &hold.resource,
+            ));
+        }
+        let ctx = PolicyContext {
+            agent_id: hold.agent_id.clone(),
+            user_id: hold.user_id.clone(),
+            resource: hold.resource.clone(),
+            args: hold.args.clone(),
+        };
+        Ok(evaluate(&policies, &ctx))
+    }
+
+    /// Refuse a hold because the policy that justified it changed.
+    async fn invalidate_approval(
+        &self,
+        tenant: &str,
+        hold: &ApprovalRequest,
+        reason: &str,
+    ) -> Result<(), BrokerError> {
+        let mut next = hold.clone();
+        next.status = ApprovalStatus::Rejected;
+        next.decided_at = Some(now_ts());
+        next.note = Some(reason.to_string());
+        let Some(decided) = self
+            .approvals
+            .transition(tenant, &hold.action_id, &next)
+            .await?
+        else {
+            return Ok(());
+        };
+        let mut details = decided.ledger_details();
+        if let Some(object) = details.as_object_mut() {
+            object.insert("outcome".into(), serde_json::json!("invalidated"));
+            object.insert("reason".into(), serde_json::json!(reason));
+        }
+        let event = self
+            .append_ledger_event(
+                tenant,
+                APPROVAL_REJECTED,
+                &decided.action_id,
+                &decided.tool,
+                "",
+                details,
+            )
+            .await?;
+        self.approvals
+            .set_decision_event(tenant, &decided.action_id, &event.event_hash)
+            .await?;
+        crate::metrics::approval_rejected();
+        Ok(())
+    }
+
+    /// Decide a pending hold. Approval releases the grant (mints the credential and writes
+    /// the allow receipt with the approval bound in); rejection writes a signed denial.
+    /// Expiry and policy drift both fail closed.
+    pub async fn decide_approval(
+        &self,
+        tenant: &str,
+        action_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<ApprovalResult, BrokerError> {
+        let hold = self
+            .approvals
+            .get(tenant, action_id)
+            .await?
+            .ok_or_else(|| BrokerError::NotFound(format!("approval '{action_id}' not found")))?;
+        if !hold.status.is_pending() {
+            return Err(BrokerError::Conflict(format!(
+                "action '{action_id}' was already {}; no second credential is issued",
+                hold.status.as_str()
+            )));
+        }
+        let now = chrono::Utc::now();
+        if !hold.is_actionable(now) {
+            // Mark every elapsed hold expired (and record the signed event) before refusing:
+            // a lapsed window is a terminal state, not something to decide.
+            self.expire_approvals(tenant).await?;
+            return Err(BrokerError::Conflict(
+                "the approval window expired; the action was not authorized".into(),
+            ));
+        }
+
+        match decision.decision.as_str() {
+            "approve" => {
+                // Decide policy drift *before* consuming the approval: a hold justified by a
+                // policy that no longer permits this call must never release a credential.
+                let current = self.current_policy_decision(tenant, &hold).await?;
+                let current_hash = policy_ref(
+                    &current,
+                    &hold.agent_id,
+                    &hold.user_id,
+                    &hold.resource,
+                    &hold.args_hash,
+                )
+                .policy_hash;
+                if !current.allow || current.approval.is_none() || current_hash != hold.policy_hash
+                {
+                    self.invalidate_approval(
+                        tenant,
+                        &hold,
+                        "policy content changed since approval",
+                    )
+                    .await?;
+                    return Err(BrokerError::Conflict(
+                        "policy changed since approval; re-request the action".into(),
+                    ));
+                }
+                let mut next = hold.clone();
+                next.status = ApprovalStatus::Approved;
+                next.decided_at = Some(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+                next.approver = Some(decision.approver.clone());
+                next.note = decision.note.clone();
+                let Some(mut decided) = self.approvals.transition(tenant, action_id, &next).await?
+                else {
+                    return Err(BrokerError::Conflict(
+                        "another decision for this action was already recorded".into(),
+                    ));
+                };
+                let mut details = decided.ledger_details();
+                if let Some(object) = details.as_object_mut() {
+                    object.insert("outcome".into(), serde_json::json!("approved"));
+                    object.insert(
+                        "approver".into(),
+                        serde_json::json!({
+                            "id": decision.approver.id,
+                            "approverType": decision.approver.approver_type,
+                            "method": decision.approver.method,
+                        }),
+                    );
+                    object.insert("note".into(), serde_json::json!(decision.note));
+                }
+                let event = self
+                    .append_ledger_event(
+                        tenant,
+                        APPROVAL_APPROVED,
+                        &decided.action_id,
+                        &decided.tool,
+                        "",
+                        details,
+                    )
+                    .await?;
+                self.approvals
+                    .set_decision_event(tenant, &decided.action_id, &event.event_hash)
+                    .await?;
+                decided.decision_event_hash = Some(event.event_hash);
+                crate::metrics::approval_approved();
+
+                let request = decided.to_authorize_request()?;
+                let response = self
+                    .authorize_inner(tenant, request, Some(&decided))
+                    .await?;
+                Ok(ApprovalResult {
+                    action_id: decided.action_id.clone(),
+                    status: "approved".to_string(),
+                    reason: "approved by human decision".to_string(),
+                    receipt_id: Some(response.receipt_id.clone()),
+                    authorization: Some(response),
+                })
+            }
+            "reject" => {
+                let mut next = hold.clone();
+                next.status = ApprovalStatus::Rejected;
+                next.decided_at = Some(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+                next.approver = Some(decision.approver.clone());
+                next.note = decision.note.clone();
+                let Some(mut decided) = self.approvals.transition(tenant, action_id, &next).await?
+                else {
+                    return Err(BrokerError::Conflict(
+                        "another decision for this action was already recorded".into(),
+                    ));
+                };
+                let reason = format!("approval rejected by {}", decision.approver.id);
+                let mut details = decided.ledger_details();
+                if let Some(object) = details.as_object_mut() {
+                    object.insert("outcome".into(), serde_json::json!("rejected"));
+                    object.insert(
+                        "approver".into(),
+                        serde_json::json!({
+                            "id": decision.approver.id,
+                            "approverType": decision.approver.approver_type,
+                            "method": decision.approver.method,
+                        }),
+                    );
+                    object.insert("note".into(), serde_json::json!(decision.note));
+                }
+                let event = self
+                    .append_ledger_event(
+                        tenant,
+                        APPROVAL_REJECTED,
+                        &decided.action_id,
+                        &decided.tool,
+                        "",
+                        details,
+                    )
+                    .await?;
+                self.approvals
+                    .set_decision_event(tenant, &decided.action_id, &event.event_hash)
+                    .await?;
+                decided.decision_event_hash = Some(event.event_hash);
+                crate::metrics::approval_rejected();
+
+                let receipt_id = self
+                    .record_approval_denial(tenant, &decided, &reason)
+                    .await
+                    .map_err(|error| {
+                        tracing::warn!(
+                            tenant = %tenant,
+                            action = %decided.action_id,
+                            "approval denial receipt failed: {error}"
+                        );
+                        error
+                    })?;
+                Ok(ApprovalResult {
+                    action_id: decided.action_id.clone(),
+                    status: "rejected".to_string(),
+                    reason,
+                    receipt_id: Some(receipt_id),
+                    authorization: None,
+                })
+            }
+            other => Err(BrokerError::Invalid(format!(
+                "decision must be 'approve' or 'reject', got '{other}'"
+            ))),
+        }
+    }
+
+    /// Append a signed denial record for a rejected approval, so the refusal is on record
+    /// with the same `actionId` the approver saw.
+    async fn record_approval_denial(
+        &self,
+        tenant: &str,
+        hold: &ApprovalRequest,
+        reason: &str,
+    ) -> Result<String, BrokerError> {
+        let principal =
+            serde_json::from_value::<crate::receipt::PrincipalRef>(hold.principal.clone())
+                .map_err(|e| BrokerError::Internal(format!("stored principal is invalid: {e}")))?;
+        let agent_meta = serde_json::from_value::<AgentRef>(hold.agent_meta.clone())
+            .map_err(|e| BrokerError::Internal(format!("stored agent meta is invalid: {e}")))?;
+        let evaluated_inputs_hash = canonical::hash_json(&serde_json::json!({
+            "agentId": hold.agent_id,
+            "userId": hold.user_id,
+            "resource": hold.resource,
+            "argsHash": hold.args_hash,
+        }));
+        let policy = PolicyRef {
+            policy_id: hold.policy_id.clone(),
+            policy_version: hold.policy_version,
+            policy_hash: hold.policy_hash.clone(),
+            decision: "deny".to_string(),
+            reason_code: Some(reason.chars().take(512).collect()),
+            evaluated_inputs_hash: Some(evaluated_inputs_hash),
+            evaluator_version: Some("tessera-policy-v1".to_string()),
+        };
+        let mut receipt = new_receipt(
+            tenant,
+            &hold.agent_id,
+            &hold.user_id,
+            hold.intent_hash.clone(),
+            AuthorizationRef {
+                decision: "deny".into(),
+                policy: hold.policy_id.clone(),
+                policy_version: hold.policy_version,
+                resource: hold.resource.clone(),
+                anomaly_score: hold.anomaly_score,
+                policy_hash: Some(hold.policy_hash.clone()),
+            },
+            CallRef {
+                tool: hold.tool.clone(),
+                args_hash: hold.args_hash.clone(),
+                result_hash: None,
+                tool_hash: hold.tool_schema_hash.clone(),
+            },
+            GrantRef {
+                provider: provider_for(&hold.resource).to_string(),
+                ttl_s: 0,
+                single_use: true,
+                status: "denied".into(),
+            },
+        );
+        receipt.v = 2;
+        receipt.action_id = Some(hold.action_id.clone());
+        receipt.principal = Some(principal);
+        receipt.agent_meta = Some(agent_meta);
+        receipt.intent = Some(IntentRef {
+            intent_hash: hold.intent_hash.clone(),
+            requested_scopes: hold.requested_scopes.clone(),
+            risk_class: hold.risk_class.clone(),
+            declared_purpose: hold.declared_purpose.clone(),
+        });
+        receipt.policy = Some(policy);
+        receipt.attestation = Some(attestation_ref(&self.signer));
+        if let Some(attestation) = &mut receipt.attestation {
+            attestation.timestamp = Some(receipt.ts.clone());
+        }
+        crate::receipt::validate_v2(&receipt)?;
+        let entry = self.append(tenant, &hold.agent_id, receipt).await?;
+        Ok(entry.payload_hash)
+    }
+
+    /// Pending (and recently decided) holds for a tenant.
+    pub async fn list_approvals(
+        &self,
+        tenant: &str,
+        status: Option<ApprovalStatus>,
+    ) -> Result<Vec<ApprovalRequest>, BrokerError> {
+        self.expire_approvals(tenant).await?;
+        self.approvals.list(tenant, status).await
+    }
+
+    /// Fail closed on elapsed holds: mark them expired and record the event. Returns the
+    /// number of holds that expired.
+    pub async fn expire_approvals(&self, tenant: &str) -> Result<usize, BrokerError> {
+        let expired = self
+            .approvals
+            .expire_due(tenant, chrono::Utc::now())
+            .await?;
+        for hold in &expired {
+            let mut details = hold.ledger_details();
+            if let Some(object) = details.as_object_mut() {
+                object.insert("outcome".into(), serde_json::json!("expired"));
+                object.insert("expiredAt".into(), serde_json::json!(hold.decided_at));
+            }
+            match self
+                .append_ledger_event(
+                    tenant,
+                    APPROVAL_EXPIRED,
+                    &hold.action_id,
+                    &hold.tool,
+                    "",
+                    details,
+                )
+                .await
+            {
+                Ok(event) => {
+                    self.approvals
+                        .set_decision_event(tenant, &hold.action_id, &event.event_hash)
+                        .await?;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        tenant = %tenant,
+                        action = %hold.action_id,
+                        "approval expiry audit failed: {error}"
+                    );
+                }
+            }
+        }
+        if !expired.is_empty() {
+            crate::metrics::approval_expired();
+        }
+        Ok(expired.len())
     }
 
     /// Record the outcome of an authorized call, appending a linked receipt to the chain.

@@ -29,6 +29,20 @@ use tessera_broker::telemetry_pg::PostgresTelemetryStore;
 const TEST_KEY: &str = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 const ZERO_ADDR: &str = "0x0000000000000000000000000000000000000000";
 
+/// Process-unique suffix for per-test tenants.
+fn unique_suffix() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    format!(
+        "{}-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    )
+}
+
 fn db_url() -> Option<String> {
     std::env::var("TEST_DATABASE_URL")
         .ok()
@@ -84,6 +98,8 @@ fn service(store: PostgresChainStore) -> Arc<AuthorizeService> {
         remediation_policies: Arc::new(
             tessera_broker::remediation::MemoryRemediationPolicies::new(),
         ),
+        approvals: std::sync::Arc::new(tessera_broker::approvals::MemoryApprovals::new()),
+        approval_ttl_seconds: 900,
         tool_pins: Arc::new(tessera_broker::tool_pins::MemoryToolPins::new()),
         alert_router: Arc::new(tessera_broker::alerts::AlertRouter::new(
             Arc::new(tessera_broker::alerts::MemoryAlertTargetStore::new()),
@@ -751,4 +767,120 @@ async fn postgres_grant_store_is_bounded() {
             .unwrap();
     }
     assert!(store.count().await.unwrap() <= 2);
+}
+
+// ── Approval holds (Postgres) ───────────────────────────────────────────────
+
+#[tokio::test]
+async fn postgres_approval_holds_are_durable_and_decide_once() {
+    use tessera_broker::approvals::{ApprovalRequest, ApprovalStatus, ApprovalStore, Approver};
+    use tessera_broker::approvals_pg::PostgresApprovals;
+
+    let Some(url) = db_url() else {
+        eprintln!("skipping postgres test: TEST_DATABASE_URL not set");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+
+    let store = PostgresApprovals::new(&url).unwrap();
+    store.migrate().await.unwrap();
+
+    let tenant = format!("acme-approval-{}", unique_suffix());
+    let now = chrono::Utc::now();
+    let hold = |action_id: &str, expires_in_secs: i64| ApprovalRequest {
+        tenant: tenant.clone(),
+        action_id: action_id.into(),
+        agent_id: "billing-agent".into(),
+        user_id: "user_42".into(),
+        tool: "stripe.refunds.create".into(),
+        resource: "stripe:refunds.create".into(),
+        intent: "refund a duplicate charge".into(),
+        args: serde_json::json!({ "amount": 4900 }),
+        args_hash: "0x1111111111111111111111111111111111111111111111111111111111111111".into(),
+        intent_hash: "0x2222222222222222222222222222222222222222222222222222222222222222".into(),
+        requested_scopes: vec![],
+        risk_class: None,
+        declared_purpose: None,
+        tool_schema_hash: None,
+        principal: serde_json::json!({ "principalId": "user_42" }),
+        agent_meta: serde_json::json!({ "agentId": "billing-agent" }),
+        policy_id: "refunds".into(),
+        policy_version: 3,
+        policy_hash: "0x3333333333333333333333333333333333333333333333333333333333333333".into(),
+        anomaly_score: 0.0,
+        ttl_seconds: 30,
+        reason: "requires approval".into(),
+        created_at: now.to_rfc3339(),
+        expires_at: (now + chrono::Duration::seconds(expires_in_secs)).to_rfc3339(),
+        status: ApprovalStatus::Pending,
+        decided_at: None,
+        approver: None,
+        note: None,
+        decision_event_hash: None,
+    };
+
+    store.put(hold("act_a", 600)).await.unwrap();
+    store.put(hold("act_b", -1)).await.unwrap();
+
+    // Durable read back, including the stored intent and JSON fields.
+    let loaded = store.get(&tenant, "act_a").await.unwrap().unwrap();
+    assert_eq!(loaded.intent, "refund a duplicate charge");
+    assert_eq!(loaded.args["amount"], 4900);
+    assert_eq!(loaded.status, ApprovalStatus::Pending);
+    // Tenant isolation.
+    assert!(store.get("someone-else", "act_a").await.unwrap().is_none());
+
+    // Retry dedupe finds the pending hold for the same call.
+    let found = store
+        .find_pending(
+            &tenant,
+            "billing-agent",
+            "user_42",
+            "stripe.refunds.create",
+            &loaded.args_hash,
+        )
+        .await
+        .unwrap()
+        .expect("pending hold");
+    assert_eq!(found.action_id, "act_a");
+
+    // Single-winner: only one approver can transition a pending hold.
+    let mut approved = loaded.clone();
+    approved.status = ApprovalStatus::Approved;
+    approved.decided_at = Some(now.to_rfc3339());
+    approved.approver = Some(Approver {
+        id: "auth0|dana".into(),
+        approver_type: "human".into(),
+        method: "oidc".into(),
+    });
+    assert!(store
+        .transition(&tenant, "act_a", &approved)
+        .await
+        .unwrap()
+        .is_some());
+    let mut second = loaded.clone();
+    second.status = ApprovalStatus::Approved;
+    assert!(store
+        .transition(&tenant, "act_a", &second)
+        .await
+        .unwrap()
+        .is_none());
+
+    // The terminal event hash is attached to the decided hold.
+    store
+        .set_decision_event(&tenant, "act_a", "0xdead")
+        .await
+        .unwrap();
+    let decided = store.get(&tenant, "act_a").await.unwrap().unwrap();
+    assert_eq!(decided.decision_event_hash.as_deref(), Some("0xdead"));
+
+    // Expiry is a store-level transition, and an expired hold cannot then be approved.
+    let expired = store.expire_due(&tenant, chrono::Utc::now()).await.unwrap();
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].action_id, "act_b");
+    assert!(store
+        .transition(&tenant, "act_b", &approved)
+        .await
+        .unwrap()
+        .is_none());
 }

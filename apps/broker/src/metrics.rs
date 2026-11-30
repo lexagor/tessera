@@ -43,6 +43,10 @@ pub struct Metrics {
     pub remediation_stale: AtomicU64,
     pub ledger_compacted: AtomicU64,
     pub tool_drift_denials: AtomicU64,
+    pub authorize_holds: AtomicU64,
+    pub approvals_approved: AtomicU64,
+    pub approvals_rejected: AtomicU64,
+    pub approvals_expired: AtomicU64,
 }
 
 static METRICS: OnceLock<Metrics> = OnceLock::new();
@@ -166,12 +170,24 @@ pub fn ledger_compacted(removed: u64) {
 pub fn tool_drift_denial() {
     inc!(tool_drift_denials);
 }
+pub fn authorize_hold() {
+    inc!(authorize_holds);
+}
+pub fn approval_approved() {
+    inc!(approvals_approved);
+}
+pub fn approval_rejected() {
+    inc!(approvals_rejected);
+}
+pub fn approval_expired() {
+    inc!(approvals_expired);
+}
 
 /// Render the counters in Prometheus text exposition format.
 pub fn render() -> String {
     let m = metrics();
     let mut out = String::new();
-    let pairs: [(&str, &AtomicU64, &str); 35] = [
+    let pairs: &[(&str, &AtomicU64, &str)] = &[
         (
             "tessera_authorize_allow_total",
             &m.authorize_allow,
@@ -341,6 +357,26 @@ pub fn render() -> String {
             "tessera_tool_drift_denials_total",
             &m.tool_drift_denials,
             "calls refused because a pinned tool definition changed",
+        ),
+        (
+            "tessera_authorize_holds_total",
+            &m.authorize_holds,
+            "authorize requests held for human approval",
+        ),
+        (
+            "tessera_approvals_approved_total",
+            &m.approvals_approved,
+            "approvals granted",
+        ),
+        (
+            "tessera_approvals_rejected_total",
+            &m.approvals_rejected,
+            "approvals rejected or invalidated",
+        ),
+        (
+            "tessera_approvals_expired_total",
+            &m.approvals_expired,
+            "approval holds that expired",
         ),
         (
             "tessera_verify_calls_total",

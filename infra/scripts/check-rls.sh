@@ -9,7 +9,7 @@ set -eu
 #   DATABASE_URL=postgres://... infra/scripts/check-rls.sh
 #   POSTGRES_CONTAINER=docker-postgres-1 POSTGRES_PASSWORD=... infra/scripts/check-rls.sh
 
-TABLES="receipt_chain policies policy_versions stripe_grants telemetry_calls telemetry_fields revocations api_keys anchors anchor_targets"
+TABLES="receipt_chain policies policy_versions stripe_grants telemetry_calls telemetry_fields revocations api_keys anchors anchor_targets approval_requests"
 
 if [ -n "${POSTGRES_CONTAINER:-}" ]; then
   : "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required with POSTGRES_CONTAINER}"

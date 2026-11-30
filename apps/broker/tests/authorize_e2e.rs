@@ -68,6 +68,8 @@ async fn service_opts(
                 version: 7,
                 name: "Refunds under $50".into(),
                 grants: vec![ResourceGrant {
+                    requires_approval: false,
+                    approval_ttl_seconds: None,
                     resource: "stripe:refunds.create".into(),
                     constraints: vec![Constraint::MaxNumber {
                         field: "amount".into(),
@@ -115,6 +117,8 @@ async fn service_opts(
         remediation_policies: std::sync::Arc::new(
             tessera_broker::remediation::MemoryRemediationPolicies::new(),
         ),
+        approvals: std::sync::Arc::new(tessera_broker::approvals::MemoryApprovals::new()),
+        approval_ttl_seconds: 900,
         tool_pins: std::sync::Arc::new(tessera_broker::tool_pins::MemoryToolPins::new()),
         alert_router: std::sync::Arc::new(tessera_broker::alerts::AlertRouter::new(
             std::sync::Arc::new(tessera_broker::alerts::MemoryAlertTargetStore::new()),
@@ -1342,6 +1346,8 @@ async fn anchor_target_key_is_encrypted_and_redacted() {
         remediation_policies: std::sync::Arc::new(
             tessera_broker::remediation::MemoryRemediationPolicies::new(),
         ),
+        approvals: std::sync::Arc::new(tessera_broker::approvals::MemoryApprovals::new()),
+        approval_ttl_seconds: 900,
         tool_pins: std::sync::Arc::new(tessera_broker::tool_pins::MemoryToolPins::new()),
         alert_router: std::sync::Arc::new(tessera_broker::alerts::AlertRouter::new(
             std::sync::Arc::new(tessera_broker::alerts::MemoryAlertTargetStore::new()),
@@ -1456,6 +1462,8 @@ async fn tenant_rpc_urls_are_ssrf_checked() {
             remediation_policies: std::sync::Arc::new(
                 tessera_broker::remediation::MemoryRemediationPolicies::new(),
             ),
+            approvals: std::sync::Arc::new(tessera_broker::approvals::MemoryApprovals::new()),
+            approval_ttl_seconds: 900,
             tool_pins: std::sync::Arc::new(tessera_broker::tool_pins::MemoryToolPins::new()),
             alert_router: std::sync::Arc::new(tessera_broker::alerts::AlertRouter::new(
                 std::sync::Arc::new(tessera_broker::alerts::MemoryAlertTargetStore::new()),
@@ -1626,6 +1634,8 @@ fn policy_with_limits(limits: tessera_broker::policy::PolicyLimits) -> Policy {
         version: 1,
         name: "Limits".into(),
         grants: vec![ResourceGrant {
+            requires_approval: false,
+            approval_ttl_seconds: None,
             resource: "*".into(),
             constraints: vec![],
             condition: None,
@@ -4532,6 +4542,8 @@ async fn record_and_proxy_replay_with_an_idempotency_key() {
         remediation_policies: Arc::new(
             tessera_broker::remediation::MemoryRemediationPolicies::new(),
         ),
+        approvals: std::sync::Arc::new(tessera_broker::approvals::MemoryApprovals::new()),
+        approval_ttl_seconds: 900,
         tool_pins: Arc::new(tessera_broker::tool_pins::MemoryToolPins::new()),
         alert_webhook_url: None,
         alert_webhook_token: None,
@@ -4551,6 +4563,8 @@ async fn record_and_proxy_replay_with_an_idempotency_key() {
             version: 1,
             name: "demo".into(),
             grants: vec![ResourceGrant {
+                requires_approval: false,
+                approval_ttl_seconds: None,
                 resource: "*".into(),
                 constraints: vec![Constraint::MaxNumber {
                     field: "amount".into(),
@@ -8125,4 +8139,399 @@ async fn policy_changes_are_audited_in_the_ledger() {
         changed[1]["details"]["digest"]
     );
     assert_eq!(log["verified"], true);
+}
+
+// ── Human approval gate ─────────────────────────────────────────────────────
+//
+// A grant that requires approval must mint nothing at request time, record the request in
+// the signed ledger, and only release the credential after an authenticated approver
+// accepts. Expiry, rejection and policy drift all fail closed.
+
+use tessera_broker::approvals::ApprovalStatus;
+use tessera_broker::authorize::{ApprovalDecision, ApprovalResult};
+use tessera_broker::error::BrokerError;
+
+fn approval_policy(version: u32, ttl: Option<u32>, max_amount: f64) -> Policy {
+    Policy {
+        id: "acme-refunds".into(),
+        version,
+        name: "Refunds need a human above the comfort threshold".into(),
+        grants: vec![ResourceGrant {
+            resource: "stripe:refunds.create".into(),
+            constraints: vec![Constraint::MaxNumber {
+                field: "amount".into(),
+                value: max_amount,
+            }],
+            condition: None,
+            requires_approval: true,
+            approval_ttl_seconds: ttl,
+        }],
+        fail_open: false,
+        mode: PolicyMode::Enforce,
+        limits: Default::default(),
+    }
+}
+
+async fn approval_service(ttl: Option<u32>) -> Arc<AuthorizeService> {
+    let svc = service(false).await;
+    svc.policies
+        .upsert("acme", approval_policy(8, ttl, 10_000.0))
+        .await
+        .unwrap();
+    svc
+}
+
+fn human(id: &str) -> tessera_broker::approvals::Approver {
+    tessera_broker::approvals::Approver {
+        id: id.to_string(),
+        approver_type: "human".into(),
+        method: "oidc".into(),
+    }
+}
+
+fn decide(kind: &str) -> ApprovalDecision {
+    ApprovalDecision {
+        decision: kind.into(),
+        approver: human("auth0|dana"),
+        note: Some("checked ticket SUP-114".into()),
+    }
+}
+
+async fn pending_action(svc: &Arc<AuthorizeService>, amount: i64) -> String {
+    match svc.authorize("acme", request(amount)).await {
+        Err(BrokerError::ApprovalRequired(hold)) => hold.action_id.clone(),
+        other => panic!("expected an approval hold, got {other:?}"),
+    }
+}
+
+fn ledger_event<'a>(log: &'a serde_json::Value, kind: &str) -> &'a serde_json::Value {
+    log["items"]
+        .as_array()
+        .expect("ledger items")
+        .iter()
+        .find(|event| event["kind"] == kind)
+        .unwrap_or_else(|| panic!("no {kind} event in ledger"))
+}
+
+#[tokio::test]
+async fn approval_gate_holds_the_call_and_mints_nothing() {
+    let svc = approval_service(None).await;
+
+    let err = svc.authorize("acme", request(4900)).await.unwrap_err();
+    let hold = match err {
+        BrokerError::ApprovalRequired(hold) => *hold,
+        other => panic!("expected an approval hold, got {other:?}"),
+    };
+    assert_eq!(hold.status, "pending");
+    assert_eq!(hold.tool, "stripe.refunds.create");
+    assert!(hold.expires_at > hold.created_at);
+    // Nothing was authorized: no receipt, no credential, no outcome.
+    assert_eq!(
+        svc.chain.len("acme", "billing-agent").await.unwrap(),
+        0,
+        "a held action must not append a receipt"
+    );
+
+    let log = svc.key_event_log("acme", None, None).await.unwrap();
+    assert_eq!(log["verified"], true);
+    let requested = ledger_event(&log, "approval.requested");
+    assert_eq!(requested["details"]["actionId"], hold.action_id);
+    assert_eq!(requested["details"]["userId"], "user_42");
+    assert_eq!(requested["details"]["policyVersion"], 8);
+    assert_eq!(requested["details"]["argsHash"], hold.args_hash);
+}
+
+#[tokio::test]
+async fn approved_hold_mints_one_credential_bound_to_the_approval() {
+    let svc = approval_service(None).await;
+    let action_id = pending_action(&svc, 4900).await;
+
+    let ApprovalResult {
+        status,
+        authorization,
+        receipt_id,
+        ..
+    } = svc
+        .decide_approval("acme", &action_id, decide("approve"))
+        .await
+        .unwrap();
+    assert_eq!(status, "approved");
+    let resp = authorization.expect("approval releases the credential");
+    assert_eq!(resp.decision, Decision::Allow);
+    assert_eq!(resp.action_id, action_id);
+    assert_eq!(Some(&resp.receipt_id), receipt_id.as_ref());
+
+    let approval = resp
+        .receipt
+        .approval
+        .as_ref()
+        .expect("approval must be bound into the receipt");
+    assert_eq!(approval.approver, "auth0|dana");
+    assert_eq!(approval.method, "oidc");
+    assert_eq!(approval.approver_type, "human");
+    // The approver approved these exact arguments, and the credential is bound to them.
+    assert_eq!(approval.args_hash, resp.receipt.call.args_hash);
+    assert_eq!(
+        approval.args_hash,
+        tessera_broker::canonical::hash_json(&serde_json::json!({
+            "charge": "ch_123",
+            "amount": 4900
+        }))
+    );
+    let credential = resp.credential.as_ref().expect("credential");
+    assert_eq!(credential.args_hash, approval.args_hash);
+    tessera_broker::receipt::validate_v2(&resp.receipt).unwrap();
+    assert!(svc
+        .signer
+        .verify(&resp.receipt, &svc.signer.address_hex())
+        .unwrap());
+
+    // The approval is on the signed ledger, and the receipt commits to that event.
+    let log = svc.key_event_log("acme", None, None).await.unwrap();
+    assert_eq!(log["verified"], true);
+    let approved = ledger_event(&log, "approval.approved");
+    assert_eq!(approved["details"]["actionId"], action_id);
+    assert_eq!(approved["details"]["approver"]["id"], "auth0|dana");
+    assert_eq!(approved["eventHash"], approval.event_hash);
+
+    // Exactly one authorization receipt, linked to the agent's chain.
+    assert_eq!(svc.chain.len("acme", "billing-agent").await.unwrap(), 1);
+    let chain = svc.chain.chain("acme", "billing-agent").await.unwrap();
+    assert_eq!(chain[0].payload_hash, resp.receipt_id);
+}
+
+#[tokio::test]
+async fn rejection_records_a_signed_denial_and_mints_nothing() {
+    let svc = approval_service(None).await;
+    let action_id = pending_action(&svc, 4900).await;
+
+    let result = svc
+        .decide_approval("acme", &action_id, decide("reject"))
+        .await
+        .unwrap();
+    assert_eq!(result.status, "rejected");
+    assert!(result.authorization.is_none(), "a rejection mints nothing");
+    let denial_id = result.receipt_id.expect("denial receipt");
+
+    let chain = svc.chain.chain("acme", "billing-agent").await.unwrap();
+    assert_eq!(chain.len(), 1);
+    assert_eq!(chain[0].payload_hash, denial_id);
+    let denial = &chain[0].receipt;
+    assert_eq!(denial.authorization.decision, "deny");
+    assert_eq!(denial.action_id.as_deref(), Some(action_id.as_str()));
+    assert_eq!(denial.grant.status, "denied");
+    assert!(denial.credential.is_none());
+    assert!(denial.approval.is_none(), "a rejection is not an approval");
+    tessera_broker::receipt::validate_v2(denial).unwrap();
+    assert!(svc
+        .signer
+        .verify(denial, &svc.signer.address_hex())
+        .unwrap());
+
+    let log = svc.key_event_log("acme", None, None).await.unwrap();
+    assert_eq!(log["verified"], true);
+    let rejected = ledger_event(&log, "approval.rejected");
+    assert_eq!(rejected["details"]["actionId"], action_id);
+    assert_eq!(rejected["details"]["approver"]["id"], "auth0|dana");
+}
+
+#[tokio::test]
+async fn a_hold_can_only_be_decided_once() {
+    let svc = approval_service(None).await;
+    let action_id = pending_action(&svc, 4900).await;
+    svc.decide_approval("acme", &action_id, decide("approve"))
+        .await
+        .unwrap();
+
+    let second = svc
+        .decide_approval("acme", &action_id, decide("approve"))
+        .await
+        .unwrap_err();
+    assert!(matches!(second, BrokerError::Conflict(_)), "{second:?}");
+    // And no second credential or receipt was created.
+    assert_eq!(svc.chain.len("acme", "billing-agent").await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn expired_hold_fails_closed() {
+    let svc = approval_service(Some(1)).await;
+    let action_id = pending_action(&svc, 4900).await;
+
+    // Age the hold past its window (deterministic: no sleep).
+    let mut hold = svc
+        .approvals
+        .get("acme", &action_id)
+        .await
+        .unwrap()
+        .unwrap();
+    hold.expires_at = (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
+    svc.approvals.put(hold).await.unwrap();
+
+    let err = svc
+        .decide_approval("acme", &action_id, decide("approve"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BrokerError::Conflict(_)), "{err:?}");
+    let stored = svc
+        .approvals
+        .get("acme", &action_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, ApprovalStatus::Expired);
+    assert_eq!(svc.chain.len("acme", "billing-agent").await.unwrap(), 0);
+
+    let log = svc.key_event_log("acme", None, None).await.unwrap();
+    assert_eq!(
+        ledger_event(&log, "approval.expired")["details"]["actionId"],
+        action_id
+    );
+}
+
+#[tokio::test]
+async fn policy_change_invalidates_the_hold() {
+    let svc = approval_service(None).await;
+    let action_id = pending_action(&svc, 4900).await;
+
+    // The policy that justified the hold tightens underneath it.
+    svc.policies
+        .upsert("acme", approval_policy(9, None, 100.0))
+        .await
+        .unwrap();
+
+    let err = svc
+        .decide_approval("acme", &action_id, decide("approve"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BrokerError::Conflict(_)), "{err:?}");
+    assert_eq!(svc.chain.len("acme", "billing-agent").await.unwrap(), 0);
+    let stored = svc
+        .approvals
+        .get("acme", &action_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, ApprovalStatus::Rejected);
+    assert!(stored
+        .note
+        .as_deref()
+        .unwrap()
+        .contains("policy content changed"));
+}
+
+#[tokio::test]
+async fn a_retried_request_reuses_one_hold() {
+    let svc = approval_service(None).await;
+    let first = pending_action(&svc, 4900).await;
+    let second = pending_action(&svc, 4900).await;
+    assert_eq!(first, second, "a retry must not create a second hold");
+    assert_eq!(
+        svc.list_approvals("acme", Some(ApprovalStatus::Pending))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    // A different amount is a different decision.
+    let other = pending_action(&svc, 5000).await;
+    assert_ne!(first, other);
+}
+
+#[tokio::test]
+async fn approval_window_is_clamped_to_the_broker_ceiling() {
+    let svc = approval_service(Some(u32::MAX)).await;
+    let action_id = pending_action(&svc, 4900).await;
+    let hold = svc
+        .approvals
+        .get("acme", &action_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let created = chrono::DateTime::parse_from_rfc3339(&hold.created_at).unwrap();
+    let expires = chrono::DateTime::parse_from_rfc3339(&hold.expires_at).unwrap();
+    assert!(expires - created <= chrono::Duration::hours(24));
+}
+
+#[tokio::test]
+async fn http_authorize_returns_202_with_the_hold_and_the_decision_endpoint_releases_it() {
+    let svc = approval_service(None).await;
+    let app = app_of(svc.clone());
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/authorize")
+                .header("content-type", "application/json")
+                .header("x-tessera-tenant", "acme")
+                .body(Body::from(serde_json::to_vec(&request(4900)).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["decision"], "pending");
+    assert_eq!(body["error"], "approval_required");
+    let action_id = body["approval"]["actionId"].as_str().unwrap().to_string();
+
+    // Pending queue is visible.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/approvals")
+                .header("x-tessera-tenant", "acme")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let list: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+
+    // Approve it.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/v1/approvals/{action_id}"))
+                .header("content-type", "application/json")
+                .header("x-tessera-tenant", "acme")
+                .body(Body::from(
+                    serde_json::json!({
+                        "decision": "approve",
+                        "approver": {
+                            "id": "auth0|dana",
+                            "approverType": "human",
+                            "method": "oidc"
+                        },
+                        "note": "checked ticket SUP-114"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let decided: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(decided["status"], "approved");
+    assert!(decided["authorization"]["credential"].is_object());
+    assert_eq!(
+        decided["authorization"]["receipt"]["approval"]["approver"],
+        "auth0|dana"
+    );
 }

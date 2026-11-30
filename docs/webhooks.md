@@ -8,6 +8,8 @@ the portal Settings page or via `POST /v1/webhooks`.
 - `action.created`
 - `action.completed`
 - `action.denied`
+- `action.approval_requested` — a policy hold needs a human decision (`data.expiresAt` is the deadline)
+- `action.approval_decided` — an approver approved or rejected the hold
 - `verification_link.created`
 - `evidence_pack.created`
 - `agent_key.created`

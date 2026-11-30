@@ -1,0 +1,84 @@
+name: "Tessera Verify"
+description: "Verify Tessera action records and receipt chains offline. Fails the build on tamper."
+author: "Tessera"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: >-
+      Files or globs to verify. Newline-, comma-, or space-separated. A file may contain a
+      receipt, an {authorization,outcome} pair, a chain ({entries:[…]}), or a wrapper with an
+      embedded `domain`.
+    required: true
+  chain-id:
+    description: "EIP-712 chain id, used when a file has no embedded domain."
+    required: false
+    default: ""
+  contract:
+    description: "EIP-712 verifying contract, used when a file has no embedded domain."
+    required: false
+    default: ""
+  expected-signer:
+    description: "Require every file to be signed by this address (0x…). Strongly recommended."
+    required: false
+    default: ""
+  version:
+    description: "Version of @tessera-verify/verify to install from npm."
+    required: false
+    default: "0.1.3"
+  node-version:
+    description: "Node.js version used to run the verifier."
+    required: false
+    default: "22"
+  fail-on-empty:
+    description: "Fail when the path patterns match no files (default true, so a typo cannot silently pass)."
+    required: false
+    default: "true"
+  summary:
+    description: "Write a result table to the job summary."
+    required: false
+    default: "true"
+
+outputs:
+  verified:
+    description: "Number of files that verified successfully."
+    value: ${{ steps.verify.outputs.verified }}
+  failed:
+    description: "Number of files that failed verification."
+    value: ${{ steps.verify.outputs.failed }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Install the independent verifier
+      shell: bash
+      env:
+        VERIFY_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        work="${RUNNER_TEMP}/tessera-verify"
+        rm -rf "$work"
+        mkdir -p "$work"
+        cd "$work"
+        npm init -y >/dev/null 2>&1
+        npm install --no-audit --no-fund "@tessera-verify/verify@${VERIFY_VERSION}" >/dev/null
+        echo "TESSERA_VERIFY_BIN=${work}/node_modules/.bin/tessera-verify" >> "$GITHUB_ENV"
+
+    - name: Verify records
+      id: verify
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_CHAIN_ID: ${{ inputs.chain-id }}
+        INPUT_CONTRACT: ${{ inputs.contract }}
+        INPUT_EXPECTED_SIGNER: ${{ inputs.expected-signer }}
+        INPUT_FAIL_ON_EMPTY: ${{ inputs.fail-on-empty }}
+        INPUT_SUMMARY: ${{ inputs.summary }}
+      run: bash "${GITHUB_ACTION_PATH}/verify.sh"

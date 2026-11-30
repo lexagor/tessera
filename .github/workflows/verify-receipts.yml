@@ -1,0 +1,63 @@
+name: Verify receipts
+
+# Dogfoods the `tessera-verify` GitHub Action against the committed proof records, and
+# asserts that a tampered record is rejected. If this workflow is green, the action works.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "examples/proof-of-action/**"
+      - ".github/actions/verify/**"
+      - ".github/workflows/verify-receipts.yml"
+  pull_request:
+    paths:
+      - "examples/proof-of-action/**"
+      - ".github/actions/verify/**"
+      - ".github/workflows/verify-receipts.yml"
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify live and Stripe proof records (expected signer)
+        uses: ./.github/actions/verify
+        with:
+          path: |
+            examples/proof-of-action/live-denial.json
+            examples/proof-of-action/stripe-test-refund.json
+          expected-signer: "0xc35374b171e3be80b62c7612479f4d65e519f4e6"
+
+      - name: Verify sandbox record (expected signer)
+        uses: ./.github/actions/verify
+        with:
+          path: examples/proof-of-action/sandbox-action.json
+          expected-signer: "0x70997970c51812dc3a010c7d01b50e0d17dc79c8"
+
+      # Negative control: a tampered record must fail. If this step starts passing, the
+      # verifier or the action is broken.
+      - name: Tampered record must be rejected
+        id: tamper
+        continue-on-error: true
+        uses: ./.github/actions/verify
+        with:
+          path: examples/proof-of-action/tamper-test-tampered.json
+
+      - name: Confirm the tampered record failed
+        env:
+          OUTCOME: ${{ steps.tamper.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$OUTCOME" != "failure" ]; then
+            echo "::error::the tampered record verified; the verifier is not failing closed"
+            exit 1
+          fi
+          echo "tampered record rejected as expected"

@@ -44,3 +44,7 @@ tessera-vs-tidy.md
 *.pfx
 secrets.json
 credentials.json
+
+# Foundry build artifacts
+contracts/receipts/out/
+contracts/receipts/cache/

@@ -390,8 +390,47 @@
         "source": {
           "enum": [
             "broker_observed",
-            "agent_reported"
+            "agent_reported",
+            "provider_attested"
           ]
+        },
+        "attestation": {
+          "type": "object",
+          "required": [
+            "provider",
+            "method",
+            "eventId",
+            "eventType",
+            "eventHash",
+            "verifiedAt"
+          ],
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string"
+            },
+            "eventId": {
+              "type": "string"
+            },
+            "eventType": {
+              "type": "string"
+            },
+            "eventHash": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]{64}$"
+            },
+            "verifiedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "attestsReceiptId": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]{64}$"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

@@ -95,13 +95,33 @@ export interface ApprovalRef {
   note?: string;
 }
 
+/**
+ * The provider's own signature-backed claim about an outcome. `method` states which scheme
+ * was verified, so a reader knows exactly what "attested" means for this record.
+ */
+export interface ProviderAttestationRef {
+  /** Provider that signed the event, e.g. `stripe`. */
+  provider: string;
+  /** Verification scheme, e.g. `stripe-signature-hmac-sha256`. */
+  method: string;
+  eventId: string;
+  eventType: string;
+  /** Canonical hash of the exact payload the provider signed; equals `resultHash`. */
+  eventHash: string;
+  verifiedAt: string;
+  /** The observed outcome this attestation corroborates, when one was already recorded. */
+  attestsReceiptId?: string;
+}
+
 export interface OutcomeRef {
   status: "success" | "failure" | "denied" | "timeout" | "unknown" | string;
-  source?: "broker_observed" | "agent_reported";
+  source?: "broker_observed" | "agent_reported" | "provider_attested";
   resultHash?: string;
   errorClass?: string;
   externalRef?: string;
   completedAt: string;
+  /** Required for `provider_attested` and rejected on every other source. */
+  attestation?: ProviderAttestationRef;
 }
 
 export interface AttestationRef {
@@ -269,9 +289,41 @@ export function validateReceipt(receipt: AnyReceipt): string[] {
   if (
     rec.outcome?.source &&
     rec.outcome.source !== "broker_observed" &&
-    rec.outcome.source !== "agent_reported"
+    rec.outcome.source !== "agent_reported" &&
+    rec.outcome.source !== "provider_attested"
   ) {
-    errors.push("outcome.source must be broker_observed or agent_reported");
+    errors.push(
+      "outcome.source must be broker_observed, agent_reported, or provider_attested",
+    );
+  }
+  if (rec.outcome) {
+    const attestation = rec.outcome.attestation;
+    if (rec.outcome.source === "provider_attested") {
+      if (!attestation) {
+        errors.push("provider_attested outcomes require outcome.attestation");
+      } else {
+        if (!attestation.provider) errors.push("outcome.attestation.provider is required");
+        if (!attestation.method) errors.push("outcome.attestation.method is required");
+        if (!attestation.eventId) errors.push("outcome.attestation.eventId is required");
+        if (!attestation.eventType) errors.push("outcome.attestation.eventType is required");
+        if (!HASH_RE.test(attestation.eventHash ?? "")) {
+          errors.push("outcome.attestation.eventHash must be a 32-byte hash");
+        }
+        if (!attestation.verifiedAt || Number.isNaN(Date.parse(attestation.verifiedAt))) {
+          errors.push("outcome.attestation.verifiedAt must be an RFC 3339 timestamp");
+        }
+        if (attestation.attestsReceiptId && !HASH_RE.test(attestation.attestsReceiptId)) {
+          errors.push("outcome.attestation.attestsReceiptId must be a 32-byte hash");
+        }
+        if (rec.outcome.resultHash !== attestation.eventHash) {
+          errors.push("provider_attested outcome.resultHash must equal the attested event hash");
+        }
+      }
+    } else if (attestation) {
+      errors.push(
+        "outcome.attestation is only valid when outcome.source is provider_attested",
+      );
+    }
   }
   if (rec.authorization.decision === "allow" && !rec.credential) {
     errors.push("allowed records require credential");

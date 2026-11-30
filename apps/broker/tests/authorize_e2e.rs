@@ -118,6 +118,8 @@ async fn service_opts(
             tessera_broker::remediation::MemoryRemediationPolicies::new(),
         ),
         approvals: std::sync::Arc::new(tessera_broker::approvals::MemoryApprovals::new()),
+        attestations: std::sync::Arc::new(tessera_broker::attestations::MemoryAttestations::new()),
+        attestation_tolerance_seconds: 300,
         approval_ttl_seconds: 900,
         tool_pins: std::sync::Arc::new(tessera_broker::tool_pins::MemoryToolPins::new()),
         alert_router: std::sync::Arc::new(tessera_broker::alerts::AlertRouter::new(
@@ -1347,6 +1349,8 @@ async fn anchor_target_key_is_encrypted_and_redacted() {
             tessera_broker::remediation::MemoryRemediationPolicies::new(),
         ),
         approvals: std::sync::Arc::new(tessera_broker::approvals::MemoryApprovals::new()),
+        attestations: std::sync::Arc::new(tessera_broker::attestations::MemoryAttestations::new()),
+        attestation_tolerance_seconds: 300,
         approval_ttl_seconds: 900,
         tool_pins: std::sync::Arc::new(tessera_broker::tool_pins::MemoryToolPins::new()),
         alert_router: std::sync::Arc::new(tessera_broker::alerts::AlertRouter::new(
@@ -1463,6 +1467,10 @@ async fn tenant_rpc_urls_are_ssrf_checked() {
                 tessera_broker::remediation::MemoryRemediationPolicies::new(),
             ),
             approvals: std::sync::Arc::new(tessera_broker::approvals::MemoryApprovals::new()),
+            attestations: std::sync::Arc::new(
+                tessera_broker::attestations::MemoryAttestations::new(),
+            ),
+            attestation_tolerance_seconds: 300,
             approval_ttl_seconds: 900,
             tool_pins: std::sync::Arc::new(tessera_broker::tool_pins::MemoryToolPins::new()),
             alert_router: std::sync::Arc::new(tessera_broker::alerts::AlertRouter::new(
@@ -4543,6 +4551,8 @@ async fn record_and_proxy_replay_with_an_idempotency_key() {
             tessera_broker::remediation::MemoryRemediationPolicies::new(),
         ),
         approvals: std::sync::Arc::new(tessera_broker::approvals::MemoryApprovals::new()),
+        attestations: std::sync::Arc::new(tessera_broker::attestations::MemoryAttestations::new()),
+        attestation_tolerance_seconds: 300,
         approval_ttl_seconds: 900,
         tool_pins: Arc::new(tessera_broker::tool_pins::MemoryToolPins::new()),
         alert_webhook_url: None,

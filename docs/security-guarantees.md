@@ -19,6 +19,7 @@ the provider boundary, what it can only record, and what it cannot prove.
 | `/v1/record` | None | **No** — the agent reports the result hash/status | — | Caller-reported | — | The agent reported an outcome bound to the authorization receipt |
 | Receipt chain | EIP-712 signed records | Hash-bound to the recorded fields | — | Mixed | — | Records are tamper-evident from the point of the signed/anchored evidence; they are not an immutable database |
 | Anchored Merkle root | External chain transaction | — | — | — | — | A batch existed with a given root by the anchor time; it does not prove semantic correctness of the provider call |
+| Stripe provider-signed webhook (`provider_attested`) | None — the provider signs with a secret the broker holds and the tenant never sees | **Yes** — the event must echo the broker's `Idempotency-Key` | Delivery is deduplicated per `(tenant, provider, eventId)` | **Provider-attested** | Revoke the endpoint; earlier records stay valid | That Stripe signed an event naming this exact action, that the broker verified the signature, and that the event is linked to the authorization and to any earlier observation |
 | Human-approval hold (`requiresApproval`) | None until an approver accepts; then the same credential path as the row above | **Yes** — approval is bound to `argsHash` | **Yes** (released once) | Depends on the released path | Approver rejection/expiry mints nothing; an approved grant can be revoked | Policy required a human, this subject approved **these exact arguments**, and the approval is in the signed receipt and ledger |
 | Control plane | Org/environment scoping + Postgres RLS | — | — | — | Session/API-key revocation | The requested tenant scope is authorized by the API and enforced by control-plane RLS |
 
@@ -29,6 +30,13 @@ Use these labels in reviews and demos. They describe the evidence path, not a ce
 - **Level 1 — broker-proxied / argument-bound / broker-observed:** the broker holds the provider
   credential, re-checks the exact `argsHash` at execution time, forwards one request, and signs
   the observed response. Example: Stripe broker-held grant via `/v1/proxy`.
+- **Level 1+ — provider-attested:** a Level 1 proxied call, plus a separate linked record
+  carrying the provider's own signature over an event that names this exact action. Two
+  independent parties signed the same action. It proves what the provider asserted about itself,
+  not that the assertion is true, and it is available only for providers that echo a
+  broker-controlled reference (today: Stripe). Example: `stripe.refunds.create` via
+  `/v1/proxy` followed by a `refund.updated` webhook. See
+  [`provider-attestations.md`](provider-attestations.md).
 - **Level 2 — scoped credential / caller-reported:** the broker authorizes issuance of a
   provider-scoped credential and signs the authorization plus the agent-reported outcome. It
   does not observe the provider call or prove the exact argument use. Examples: AWS STS, GitHub
@@ -63,13 +71,34 @@ rather than documenting it afterwards. It is enforced in the broker:
   carries only `argsHash`, and the `202` returned to the agent contains the hash and never the
   stored object.
 
+## Provider attestation
+
+`POST /v1/providers/:token` is the only unauthenticated route that can append to a receipt chain.
+It is safe to be public because the **provider's** signature authenticates the body, and the URL
+token only selects which tenant's signing secret to verify against:
+
+- The token is 32 random bytes, returned once at creation and stored only as a SHA-256 hash.
+- The webhook secret is envelope-encrypted (`TENANT_SECRET_ENC_KEY`) and never returned; if that
+  key is unset, endpoint creation fails closed.
+- Signatures cover the raw request bytes with a timestamp that must fall inside the tolerance
+  window, so a captured body cannot be replayed later or edited.
+- `(tenant, provider, event_id)` is a primary key, so the same event can only be written once,
+  even under concurrent delivery.
+- A verified event that names no action is recorded as `unbound` and writes no receipt. Action
+  lookups are tenant-scoped, so an endpoint for one tenant cannot attest another tenant's action.
+- What it does not prove: that the provider is honest, that the business intent was lawful, or
+  that an earlier observed outcome was wrong. An attestation is an **additional** linked record;
+  it never mutates the broker's own observation.
+
 ## Important nuances
 
 - **Argument binding is a provider path property, not a property of every credential.** Only the
   broker-held grant/proxy path re-checks the exact argument hash at execution time. Native AWS,
   GitHub, and OAuth bearer credentials are scoped by the provider, not by the tool arguments.
 - **Broker-observed is stronger than caller-reported.** A proxied response can be signed by the
-  broker. A direct credential outcome is only what the agent reported.
+  broker. A direct credential outcome is only what the agent reported. A provider attestation is
+  stronger than either about *what the provider says happened*, but it is still the provider's
+  claim about itself, and it is only available where the provider echoes a broker reference.
 - **A receipt proves what was signed.** It does not prove the provider executed correctly, that
   the agent did not leak a credential, or that the underlying business intent was lawful.
 - **Hash chains are tamper-evident, not tamper-proof.** Anchors, exports, and independent
@@ -104,6 +133,9 @@ rather than documenting it afterwards. It is enforced in the broker:
 
 - Broker-held Stripe grant: `apps/broker/src/issuers/stripe.rs`, `apps/broker/src/proxy.rs`, `apps/broker/tests/proxy_e2e.rs`
 - Proxy outcome provenance: `apps/broker/src/authorize.rs` (`proxy_scoped`, `record_proxy_outcome`)
+- Provider attestations: `apps/broker/src/attestations.rs`, `apps/broker/src/attestations_pg.rs`,
+  `apps/broker/src/authorize.rs` (`ingest_provider_event`, `record_provider_attestation`),
+  `apps/broker/tests/attestations_e2e.rs`, `packages/receipt-schema`
 - Idempotency and request binding: `apps/broker/src/http.rs`, `apps/broker/tests/authorize_e2e.rs`
 - Revocation: `apps/broker/src/revocation.rs`, `apps/broker/src/authorize.rs`, `apps/broker/tests/authorize_e2e.rs`
 - Receipt integrity: `apps/broker/src/receipt.rs`, `apps/broker/tests/verify.rs`, `packages/verifier`

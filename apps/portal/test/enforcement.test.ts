@@ -3,6 +3,12 @@ import { describe, expect, it } from "vitest";
 import { enforcementLabel } from "../src/lib/enforcement";
 
 describe("enforcement labels", () => {
+  it("labels provider-attested outcomes above broker-observed", () => {
+    expect(
+      enforcementLabel({ denied: false, outcomeSource: "provider_attested", credential: {} }),
+    ).toEqual({ tone: "ok", label: "Level 1+ · provider-attested" });
+  });
+
   it("labels broker-observed actions as Level 1", () => {
     expect(
       enforcementLabel({ denied: false, outcomeSource: "broker_observed", credential: {} }).label,

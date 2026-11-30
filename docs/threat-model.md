@@ -636,3 +636,40 @@ closed in-broker:
   `sk_`/`ghp_`/`AKIA` prefixes, JWTs, PEM blocks) are stored as `<redacted>`, never
   proposed as allowlist values, and the redaction is noted in the proposal.
 
+## v4.8 — provider attestation (who signs the outcome?)
+
+The outcome of a proxied call was previously only ever the broker's own observation. That is
+honest but one-sided: the broker cannot prove the provider agreed. Provider attestation adds a
+second, independent signature, and the controls below keep that addition from becoming a new
+forgery path.
+
+- **Public endpoint, provider-authenticated body.** `POST /v1/providers/:token` is the only
+  unauthenticated route that can append a chain record. Its authority is the provider's HMAC
+  signature over the raw request bytes, verified with a secret the broker holds and the tenant
+  never sees. The URL token only selects the tenant; it grants no write authority by itself, and
+  an unknown or revoked token is a plain `404` (no tenant disclosure).
+- **Binding is required, not inferred.** An event is accepted only if it echoes a reference the
+  broker itself stamped on the outbound call (`Idempotency-Key: tessera_<actionId>`, echoed by
+  Stripe in `event.request.idempotency_key`). Providers that cannot echo such a value cannot be
+  configured at all (`501`), and a verified event naming no action is stored as `unbound` with
+  **no** receipt — a loose "event that looks related" is never promoted to evidence.
+- **Replay and cross-tenant refusal.** Signature timestamps must fall inside the tolerance
+  window (per-endpoint, clamped `30..86400`s), so a captured body cannot be replayed later or
+  edited. `(tenant, provider, event_id)` is a primary key, so concurrent or repeated deliveries
+  write at most one record. Action lookups are tenant-scoped, so one tenant's endpoint cannot
+  attest another tenant's action.
+- **Attestation is additive.** The attestation is a new linked record (`prev` = head,
+  `authorizationReceiptId` = the authorization, `attestation.attestsReceiptId` = the observed
+  outcome). Outcome lookups skip attestation records, so an attestation can never be returned in
+  place of the broker's own observation. `outcome.resultHash` must equal
+  `attestation.eventHash`, and an attestation block on any other `source` is rejected — a
+  provider cannot be used to launder an unrelated result hash into a record.
+- **Secrets are encrypted or refused.** The webhook secret is envelope-encrypted with
+  `TENANT_SECRET_ENC_KEY`; if that key is absent, endpoint creation fails closed. The token is
+  returned once and stored as a SHA-256 hash. Config read/write requires an unrestricted tenant
+  key plus the operator token, so a scoped agent key cannot register an endpoint that signs its
+  own outcomes.
+- **Residual risk, stated plainly.** A provider that signs false statements about itself
+  produces a valid attestation. The record says who asserted what and how it was verified; it
+  does not make the assertion true.
+

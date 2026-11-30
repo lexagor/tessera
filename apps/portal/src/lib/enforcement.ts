@@ -9,6 +9,9 @@ export function enforcementLabel(input: {
   credential?: Record<string, any> | null;
 }): EnforcementLabel {
   if (input.denied) return { tone: "bad", label: "Policy denied" };
+  if (input.outcomeSource === "provider_attested") {
+    return { tone: "ok", label: "Level 1+ · provider-attested" };
+  }
   if (input.outcomeSource === "broker_observed") {
     return { tone: "ok", label: "Level 1 · broker-observed" };
   }

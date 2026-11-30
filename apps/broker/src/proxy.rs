@@ -59,6 +59,7 @@ pub async fn forward(
     spec: &ProxySpec,
     secret: &str,
     req: &ProxyRequest,
+    idempotency_key: Option<&str>,
 ) -> Result<ProxyResponse, BrokerError> {
     if !req.path.starts_with('/') || req.path.contains("://") {
         return Err(BrokerError::Invalid("path must be a relative path".into()));
@@ -110,6 +111,12 @@ pub async fn forward(
     let mut builder = client
         .request(method, &url)
         .header(&spec.auth_header, auth_value);
+    // A broker-stamped reference the provider echoes back in its events, which is what lets a
+    // provider attestation be bound to this action later. Callers cannot set their own headers,
+    // so this cannot collide with a tenant idempotency key.
+    if let Some(key) = idempotency_key {
+        builder = builder.header("idempotency-key", key);
+    }
 
     if let Some(body) = &req.body {
         builder = builder.header(
@@ -208,7 +215,7 @@ mod tests {
                 content_type: None,
                 body: None,
             };
-            let err = rt.block_on(forward(&client, &spec, "rk", &req));
+            let err = rt.block_on(forward(&client, &spec, "rk", &req, None));
             assert!(
                 matches!(err, Err(BrokerError::Invalid(_))),
                 "path {bad} should be rejected"
@@ -235,7 +242,7 @@ mod tests {
                 content_type: None,
                 body: None,
             };
-            let err = rt.block_on(forward(&client, &spec, "rk", &req));
+            let err = rt.block_on(forward(&client, &spec, "rk", &req, None));
             assert!(
                 matches!(err, Err(BrokerError::Invalid(_))),
                 "method {bad} should be rejected"
@@ -262,14 +269,14 @@ mod hardening_tests {
         let mut req = base_request();
         req.content_type = Some("application/json\r\nX-Injected: 1".into());
         assert!(matches!(
-            rt.block_on(forward(&client, &spec, "rk", &req)),
+            rt.block_on(forward(&client, &spec, "rk", &req, None)),
             Err(BrokerError::Invalid(_))
         ));
 
         let mut req = base_request();
         req.query = vec![("k".into(), "v".repeat(2048))];
         assert!(matches!(
-            rt.block_on(forward(&client, &spec, "rk", &req)),
+            rt.block_on(forward(&client, &spec, "rk", &req, None)),
             Err(BrokerError::Invalid(_))
         ));
     }

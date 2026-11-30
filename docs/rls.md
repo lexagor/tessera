@@ -67,9 +67,17 @@ the same pooled connection.
 | `telemetry_pg` | `record`, `stats` | `truncate`, `migrate` |
 | `revocation_pg` | `revoke`, `is_revoked`, `list` | `truncate`, `migrate` |
 | `auth_pg` | `create`, `list`, `revoke` | `authenticate` (looks up by key hash before the tenant is known) |
+| `approvals_pg` | `put`, `get`, `list`, `transition`, `expire` | `migrate` |
+| `attestations_pg` | `put_endpoint`, `endpoint`, `list_endpoints`, `revoke_endpoint`, `record_event`, `events` | `endpoint_by_token` (the webhook token is what identifies the tenant), `migrate` |
 
 `authenticate` deliberately runs without the GUC: it maps a presented key to its tenant, so
 the tenant is not yet known. It is keyed by a unique key hash and returns only the tenant id.
+
+`attestations_pg::endpoint_by_token` is the same shape: a provider webhook carries no Tessera
+key and no tenant header, so the 32-byte URL token (stored only as a SHA-256 hash) is the only
+identifier. It returns exactly one endpoint row — tenant, provider, encrypted secret, tolerance —
+and every subsequent read or write for that event runs inside `tenant_tx` for the tenant the
+token resolved to.
 
 ## Verify
 

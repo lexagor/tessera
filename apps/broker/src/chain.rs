@@ -33,6 +33,18 @@ pub enum AppendOutcome {
     Conflict,
 }
 
+/// True when a receipt carries a provider attestation instead of an observation.
+///
+/// Attestation records are linked to their authorization but are *not* the outcome: the
+/// observed outcome may already exist, so outcome lookups must skip them.
+pub fn is_provider_attestation(receipt: &GrantReceipt) -> bool {
+    receipt
+        .outcome
+        .as_ref()
+        .and_then(|outcome| outcome.source.as_deref())
+        == Some(crate::attestations::SOURCE_PROVIDER_ATTESTED)
+}
+
 #[async_trait]
 pub trait ChainStore: Send + Sync {
     async fn head_hash(&self, tenant: &str, agent: &str) -> Result<Option<String>, BrokerError>;
@@ -79,14 +91,29 @@ pub trait ChainStore: Send + Sync {
         if let Some(entry) = self.chain(tenant, agent).await?.into_iter().find(|entry| {
             entry.receipt.authorization_receipt_id.as_deref() == Some(authorization_receipt_id)
                 && entry.receipt.call.result_hash.is_some()
+                && !is_provider_attestation(&entry.receipt)
         }) {
             return Ok(Some(entry));
         }
         Ok(self
             .find_outcome(tenant, agent, authorization_receipt_id)
             .await?
-            .filter(|entry| entry.receipt.authorization_receipt_id.is_none()))
+            .filter(|entry| {
+                entry.receipt.authorization_receipt_id.is_none()
+                    && !is_provider_attestation(&entry.receipt)
+            }))
     }
+
+    /// Find a receipt by the action id shared by an authorization and its outcomes.
+    ///
+    /// Chains are partitioned by agent, and a provider webhook carries no agent, so this is the
+    /// lookup that binds an attestation to its action. Implementing stores must index
+    /// `receipt.actionId`.
+    async fn find_by_action_id(
+        &self,
+        tenant: &str,
+        action_id: &str,
+    ) -> Result<Option<ChainEntry>, BrokerError>;
 
     /// Find the entry whose receipt links to `prev_hash` (used by `record` to detect an
     /// existing outcome without materializing the whole chain).
@@ -208,6 +235,23 @@ impl ChainStore for MemoryChainStore {
                 chain
                     .iter()
                     .find(|entry| entry.receipt.prev.as_deref() == Some(prev_hash))
+            })
+            .cloned())
+    }
+
+    async fn find_by_action_id(
+        &self,
+        tenant: &str,
+        action_id: &str,
+    ) -> Result<Option<ChainEntry>, BrokerError> {
+        let map = self.lock()?;
+        Ok(map
+            .iter()
+            .filter(|((chain_tenant, _), _)| chain_tenant == tenant)
+            .flat_map(|(_, chain)| chain.iter())
+            .find(|entry| {
+                entry.receipt.action_id.as_deref() == Some(action_id)
+                    && !is_provider_attestation(&entry.receipt)
             })
             .cloned())
     }

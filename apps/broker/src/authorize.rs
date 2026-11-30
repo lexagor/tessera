@@ -10,6 +10,10 @@ use crate::approvals::{
     ApprovalRequest, ApprovalStatus, ApprovalStore, Approver, PendingApproval, APPROVAL_APPROVED,
     APPROVAL_EXPIRED, APPROVAL_REJECTED, APPROVAL_REQUESTED,
 };
+use crate::attestations::{
+    AttestationEndpoint, AttestationIngest, AttestationStore, CreatedEndpoint, EndpointView,
+    Provider, ProviderEvent, ProviderHeaders, ACTION_REFERENCE_PREFIX, SOURCE_PROVIDER_ATTESTED,
+};
 use crate::canonical;
 use crate::chain::{AppendOutcome, ChainEntry, ChainStore};
 use crate::error::BrokerError;
@@ -24,7 +28,8 @@ use crate::policy::{evaluate, Policy, PolicyContext, PolicyStore};
 use crate::proxy::{ProxyRequest, ProxyResponse};
 use crate::receipt::{
     new_receipt, restamp, AgentRef, AttestationRef, AuthorizationRef, CallRef, CredentialRef,
-    GrantReceipt, GrantRef, IntentRef, OutcomeRef, PolicyRef, PrincipalRef, ReceiptSigner,
+    GrantReceipt, GrantRef, IntentRef, OutcomeRef, PolicyRef, PrincipalRef, ProviderAttestationRef,
+    ReceiptSigner,
 };
 use crate::revocation::{provider_capability, RevocationEvent, RevocationStore};
 use crate::secrets::{is_encrypted, Envelope};
@@ -220,6 +225,10 @@ pub struct AuthorizeService {
     pub approvals: Arc<dyn ApprovalStore>,
     /// Default lifetime (seconds) of an approval hold when the grant does not set one.
     pub approval_ttl_seconds: u32,
+    /// Provider attestation endpoints and processed provider events.
+    pub attestations: Arc<dyn AttestationStore>,
+    /// Replay window for provider signature timestamps.
+    pub attestation_tolerance_seconds: u64,
     /// Per-agent chain checkpoints (head/count at archive time).
     pub chain_checkpoints: Arc<dyn crate::chain_checkpoints::ChainCheckpointStore>,
     /// Days before expiry at which API keys are reported/altered (0 disables).
@@ -1194,6 +1203,303 @@ impl AuthorizeService {
         Ok(expired.len())
     }
 
+    // ── Provider attestations ───────────────────────────────────────────────
+
+    /// Create a provider webhook endpoint. The provider's signing secret is encrypted with the
+    /// tenant secret key before it is stored, and the URL token is returned exactly once: the
+    /// broker keeps only its hash.
+    pub async fn create_attestation_endpoint(
+        &self,
+        tenant: &str,
+        provider: Provider,
+        secret: &str,
+        tolerance_seconds: u64,
+    ) -> Result<CreatedEndpoint, BrokerError> {
+        let envelope = self.secrets.as_ref().ok_or_else(|| {
+            BrokerError::NotConfigured(
+                "provider attestations require TENANT_SECRET_ENC_KEY so the webhook secret \
+                 can be encrypted at rest"
+                    .into(),
+            )
+        })?;
+        let secret = secret.trim();
+        if secret.len() < 16 || secret.len() > 512 {
+            return Err(BrokerError::Invalid(
+                "provider signing secret must be 16-512 characters".into(),
+            ));
+        }
+        if !provider.binds_by_idempotency_key() {
+            return Err(BrokerError::NotConfigured(format!(
+                "provider '{provider}' does not echo a broker-controlled reference, so its \
+                 events cannot be bound to an action"
+            )));
+        }
+        let tolerance = tolerance_seconds.clamp(30, 86_400);
+        let token = crate::attestations::new_url_token();
+        let created_at = now_ts();
+        let endpoint = AttestationEndpoint {
+            id: crate::attestations::new_endpoint_id(),
+            tenant: tenant.to_string(),
+            provider: provider.as_str().to_string(),
+            token_hash: crate::attestations::sha256_hex(&token),
+            secret: envelope.encrypt(secret)?,
+            tolerance_seconds: tolerance,
+            created_at,
+            revoked_at: None,
+        };
+        let mut view = endpoint.view();
+        self.attestations.put_endpoint(endpoint).await?;
+        view.path = Some(format!("/v1/providers/{token}"));
+        Ok(CreatedEndpoint {
+            endpoint: view,
+            path: format!("/v1/providers/{token}"),
+        })
+    }
+
+    pub async fn list_attestation_endpoints(
+        &self,
+        tenant: &str,
+    ) -> Result<Vec<EndpointView>, BrokerError> {
+        Ok(self
+            .attestations
+            .list_endpoints(tenant)
+            .await?
+            .iter()
+            .map(AttestationEndpoint::view)
+            .collect())
+    }
+
+    pub async fn revoke_attestation_endpoint(
+        &self,
+        tenant: &str,
+        id: &str,
+    ) -> Result<bool, BrokerError> {
+        self.attestations
+            .revoke_endpoint(tenant, id, &now_ts())
+            .await
+    }
+
+    /// Ingest one provider webhook. The token identifies the tenant, the provider's signature
+    /// authenticates the payload, and the event's broker-stamped reference identifies the
+    /// action. Every failure path refuses rather than guessing.
+    pub async fn ingest_provider_event(
+        &self,
+        token: &str,
+        headers: ProviderHeaders,
+        raw: &[u8],
+    ) -> Result<AttestationIngest, BrokerError> {
+        let token_hash = crate::attestations::sha256_hex(token);
+        let endpoint = self
+            .attestations
+            .endpoint_by_token(&token_hash)
+            .await?
+            .filter(AttestationEndpoint::is_active)
+            .ok_or_else(|| BrokerError::NotFound("unknown attestation endpoint".into()))?;
+        let provider = endpoint.provider.parse::<Provider>()?;
+        let envelope = self
+            .secrets
+            .as_ref()
+            .ok_or_else(|| BrokerError::NotConfigured("TENANT_SECRET_ENC_KEY is not set".into()))?;
+        let secret = envelope.decrypt(&endpoint.secret)?;
+        let now = chrono::Utc::now().timestamp();
+        let (event, unbound) = match provider {
+            Provider::Stripe => crate::attestations::verify_stripe_event(
+                &headers,
+                raw,
+                &secret,
+                now,
+                endpoint.tolerance_seconds,
+            ),
+        }
+        .inspect_err(|_| crate::metrics::attestation_rejected())?;
+
+        if unbound {
+            // A verified event that names no action is evidence of nothing: record that it was
+            // seen (so the provider stops retrying and an operator can investigate) and write
+            // no receipt.
+            self.record_provider_event(&endpoint.tenant, &event, "unbound", None)
+                .await?;
+            return Ok(AttestationIngest {
+                status: "unbound".into(),
+                provider: event.provider,
+                event_id: event.event_id,
+                action_id: None,
+                receipt_id: None,
+                outcome: None,
+                detail: Some(
+                    "provider event carries no broker action reference; nothing was recorded"
+                        .into(),
+                ),
+            });
+        }
+
+        self.record_provider_attestation(&endpoint.tenant, &event)
+            .await
+    }
+
+    /// Append a provider's verified claim to the chain, linked to the authorization it names.
+    ///
+    /// Crate-private on purpose: this takes an already-verified event, so exposing it would let a
+    /// caller skip signature verification. HTTP callers go through `ingest_provider_event`.
+    pub(crate) async fn record_provider_attestation(
+        &self,
+        tenant: &str,
+        event: &ProviderEvent,
+    ) -> Result<AttestationIngest, BrokerError> {
+        let authorization = match self
+            .chain
+            .find_by_action_id(tenant, &event.action_id)
+            .await?
+        {
+            Some(entry) => entry,
+            None => {
+                self.record_provider_event(tenant, event, "unbound", None)
+                    .await?;
+                return Ok(AttestationIngest {
+                    status: "unbound".into(),
+                    provider: event.provider.clone(),
+                    event_id: event.event_id.clone(),
+                    action_id: Some(event.action_id.clone()),
+                    receipt_id: None,
+                    outcome: None,
+                    detail: Some("no authorization receipt for the referenced action".into()),
+                });
+            }
+        };
+        let agent = authorization.receipt.agent.clone();
+        let authorization_receipt_id = authorization.payload_hash.clone();
+        let lock = agent_chain_lock(tenant, &agent);
+        let _guard = lock.lock().await;
+
+        if authorization.receipt.authorization.decision != "allow" {
+            self.record_provider_event(tenant, event, "not_authorized", Some(&event.action_id))
+                .await?;
+            return Ok(AttestationIngest {
+                status: "not_authorized".into(),
+                provider: event.provider.clone(),
+                event_id: event.event_id.clone(),
+                action_id: Some(event.action_id.clone()),
+                receipt_id: None,
+                outcome: None,
+                detail: Some("the referenced action was not authorized".into()),
+            });
+        }
+
+        // Claim the event id (and the chain lock) before appending, so a replay — or two
+        // concurrent deliveries of the same event — cannot both write a record.
+        if !self
+            .record_provider_event(tenant, event, "accepted", Some(&event.action_id))
+            .await?
+        {
+            crate::metrics::attestation_duplicate();
+            return Ok(AttestationIngest {
+                status: "duplicate".into(),
+                provider: event.provider.clone(),
+                event_id: event.event_id.clone(),
+                action_id: Some(event.action_id.clone()),
+                receipt_id: None,
+                outcome: None,
+                detail: Some("provider event was already recorded".into()),
+            });
+        }
+
+        // The observed outcome, if any, is what this attestation corroborates.
+        let attested_receipt_id = self
+            .chain
+            .find_outcome_for_authorization(tenant, &agent, &authorization_receipt_id)
+            .await?
+            .map(|entry| entry.payload_hash);
+        let head = self.chain.head_hash(tenant, &agent).await?;
+
+        let mut receipt = authorization.receipt;
+        receipt.call.result_hash = Some(event.payload_hash.clone());
+        receipt.grant.status = "used".to_string();
+        if receipt.v >= 2 {
+            receipt.outcome = Some(OutcomeRef {
+                status: event.status.clone(),
+                source: Some(SOURCE_PROVIDER_ATTESTED.to_string()),
+                result_hash: Some(event.payload_hash.clone()),
+                error_class: None,
+                external_ref: event.object_id.clone(),
+                completed_at: event.completed_at.clone(),
+                attestation: Some(ProviderAttestationRef {
+                    provider: event.provider.clone(),
+                    method: event.method.clone(),
+                    event_id: event.event_id.clone(),
+                    event_type: event.event_type.clone(),
+                    event_hash: event.payload_hash.clone(),
+                    verified_at: now_ts(),
+                    attests_receipt_id: attested_receipt_id,
+                }),
+            });
+            receipt.authorization_receipt_id = Some(authorization_receipt_id);
+        } else {
+            return Err(BrokerError::Invalid(
+                "provider attestations require v2 receipts".into(),
+            ));
+        }
+        restamp(&mut receipt);
+        if receipt.v >= 2 {
+            receipt.attestation = Some(attestation_ref(&self.signer));
+            if let Some(attestation) = &mut receipt.attestation {
+                attestation.timestamp = Some(receipt.ts.clone());
+            }
+        }
+        receipt.prev = head;
+        crate::receipt::validate_v2(&receipt)?;
+        self.signer.sign(&mut receipt).await?;
+        let entry = ChainEntry {
+            payload_hash: crate::receipt::payload_hash_hex(&receipt)?,
+            receipt,
+        };
+        match self.chain.append(tenant, &agent, entry.clone()).await? {
+            AppendOutcome::Appended => {
+                crate::metrics::attestation_accepted();
+                Ok(AttestationIngest {
+                    status: "recorded".into(),
+                    provider: event.provider.clone(),
+                    event_id: event.event_id.clone(),
+                    action_id: Some(event.action_id.clone()),
+                    receipt_id: Some(entry.payload_hash),
+                    outcome: Some(event.status.clone()),
+                    detail: None,
+                })
+            }
+            AppendOutcome::Conflict => Err(BrokerError::Conflict(
+                "chain head moved while recording the provider attestation; retry".into(),
+            )),
+        }
+    }
+
+    /// Provider events seen for a tenant (most recent first), including refused ones.
+    pub async fn attestation_events(
+        &self,
+        tenant: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::attestations::RecordedEvent>, BrokerError> {
+        self.attestations.events(tenant, limit).await
+    }
+
+    async fn record_provider_event(
+        &self,
+        tenant: &str,
+        event: &ProviderEvent,
+        outcome: &str,
+        action_id: Option<&str>,
+    ) -> Result<bool, BrokerError> {
+        self.attestations
+            .record_event(crate::attestations::RecordedEvent {
+                tenant: tenant.to_string(),
+                provider: event.provider.clone(),
+                event_id: event.event_id.clone(),
+                event_hash: event.payload_hash.clone(),
+                action_id: action_id.map(str::to_string),
+                outcome: outcome.to_string(),
+                received_at: now_ts(),
+            })
+            .await
+    }
+
     /// Record the outcome of an authorized call, appending a linked receipt to the chain.
     /// Idempotent: recording the same authorization receipt twice returns the existing
     /// outcome instead of appending a duplicate (re-checked on every append retry).
@@ -1293,6 +1599,7 @@ impl AuthorizeService {
                     error_class: req.error_class.clone(),
                     external_ref: req.external_ref.clone(),
                     completed_at: req.completed_at.clone().unwrap_or_else(now_ts),
+                    attestation: None,
                 });
             }
             restamp(&mut receipt);
@@ -1411,25 +1718,39 @@ impl AuthorizeService {
         let authorization_receipt_id = redeemed.authorization_receipt_id.clone();
         let action_id = redeemed.action_id.clone();
         let agent_id = redeemed.agent_id.clone();
-        let mut response =
-            match crate::proxy::forward(&self.http, &redeemed.spec, &redeemed.secret, &req).await {
-                Ok(response) => response,
-                Err(error) => {
-                    self.record_proxy_outcome(
-                        tenant,
-                        authorization_receipt_id.as_deref(),
-                        action_id.as_deref(),
-                        agent_id.as_deref(),
-                        "failure",
-                        &canonical::hash_json(&serde_json::json!({
-                            "error": error.to_string()
-                        })),
-                        "proxy_transport_error",
-                    )
-                    .await;
-                    return Err(error);
-                }
-            };
+        // Only providers that echo an idempotency key in their events can be attested.
+        let attestation_key = match action_id.as_deref() {
+            Some(id) if provider == Provider::Stripe.as_str() => {
+                Some(format!("{}{}", ACTION_REFERENCE_PREFIX, id))
+            }
+            _ => None,
+        };
+        let mut response = match crate::proxy::forward(
+            &self.http,
+            &redeemed.spec,
+            &redeemed.secret,
+            &req,
+            attestation_key.as_deref(),
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                self.record_proxy_outcome(
+                    tenant,
+                    authorization_receipt_id.as_deref(),
+                    action_id.as_deref(),
+                    agent_id.as_deref(),
+                    "failure",
+                    &canonical::hash_json(&serde_json::json!({
+                        "error": error.to_string()
+                    })),
+                    "proxy_transport_error",
+                )
+                .await;
+                return Err(error);
+            }
+        };
 
         let result_hash = canonical::hash_json(&serde_json::json!({
             "status": response.status,

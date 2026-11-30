@@ -71,6 +71,8 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/v1/verify/receipt", post(verify_receipt_handler))
         .route("/v1/verify/chain", post(verify_chain_handler))
         .route("/v1/verify/merkle", post(verify_merkle_handler))
+        // Provider webhooks authenticate with the provider's own signature, not a Tessera key.
+        .route("/v1/providers/:token", post(provider_webhook_handler))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             public_rate_limit,
@@ -174,6 +176,15 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/v1/transitions", post(transition_handler))
         .route("/v1/approvals", get(list_approvals_handler))
         .route("/v1/approvals/:action_id", post(decide_approval_handler))
+        .route(
+            "/v1/attestation-endpoints",
+            get(list_attestation_endpoints).post(create_attestation_endpoint),
+        )
+        .route(
+            "/v1/attestation-endpoints/:id",
+            axum::routing::delete(revoke_attestation_endpoint),
+        )
+        .route("/v1/attestation-events", get(attestation_events))
         .route("/v1/revocations", get(list_revocations))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
@@ -3119,6 +3130,171 @@ async fn list_revocations(
         .await
         .map_err(map_error)?;
     Ok(Json(json!({ "items": items })))
+}
+
+// ── Provider attestations ───────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateAttestationEndpointRequest {
+    provider: String,
+    /// The provider's webhook signing secret (`whsec_…` for Stripe).
+    secret: String,
+    #[serde(default)]
+    tolerance_seconds: Option<u64>,
+}
+
+/// Register a provider webhook endpoint. Admin + full tenant key: the secret is a
+/// configuration write, and the returned URL is the only copy of the token.
+async fn create_attestation_endpoint(
+    State(state): State<Arc<AppState>>,
+    Extension(Tenant(tenant)): Extension<Tenant>,
+    scope: Option<Extension<ApiKeyScope>>,
+    headers: HeaderMap,
+    Json(body): Json<CreateAttestationEndpointRequest>,
+) -> Result<Json<crate::attestations::CreatedEndpoint>, (StatusCode, Json<Value>)> {
+    if !operator_key(&scope) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "attestation endpoints require a full tenant key" })),
+        ));
+    }
+    if !keys_allowed(&state, &headers) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "not authorized to configure attestation endpoints" })),
+        ));
+    }
+    let provider = body
+        .provider
+        .trim()
+        .to_ascii_lowercase()
+        .parse::<crate::attestations::Provider>()
+        .map_err(map_error)?;
+    let tolerance = body
+        .tolerance_seconds
+        .unwrap_or_else(|| state.service.attestation_tolerance_seconds);
+    let created = state
+        .service
+        .create_attestation_endpoint(&tenant, provider, &body.secret, tolerance)
+        .await
+        .map_err(map_error)?;
+    Ok(Json(created))
+}
+
+async fn list_attestation_endpoints(
+    State(state): State<Arc<AppState>>,
+    Extension(Tenant(tenant)): Extension<Tenant>,
+    scope: Option<Extension<ApiKeyScope>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !operator_key(&scope) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "attestation endpoints require a full tenant key" })),
+        ));
+    }
+    let items = state
+        .service
+        .list_attestation_endpoints(&tenant)
+        .await
+        .map_err(map_error)?;
+    Ok(Json(json!({ "items": items })))
+}
+
+async fn revoke_attestation_endpoint(
+    State(state): State<Arc<AppState>>,
+    Extension(Tenant(tenant)): Extension<Tenant>,
+    scope: Option<Extension<ApiKeyScope>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !operator_key(&scope) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "attestation endpoints require a full tenant key" })),
+        ));
+    }
+    if !keys_allowed(&state, &headers) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "not authorized to revoke attestation endpoints" })),
+        ));
+    }
+    let revoked = state
+        .service
+        .revoke_attestation_endpoint(&tenant, &id)
+        .await
+        .map_err(map_error)?;
+    if !revoked {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "attestation endpoint not found or already revoked" })),
+        ));
+    }
+    Ok(Json(json!({ "status": "revoked", "id": id })))
+}
+
+#[derive(Debug, Deserialize)]
+struct AttestationEventQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn attestation_events(
+    State(state): State<Arc<AppState>>,
+    Extension(Tenant(tenant)): Extension<Tenant>,
+    scope: Option<Extension<ApiKeyScope>>,
+    Query(query): Query<AttestationEventQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !operator_key(&scope) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "attestation events require a full tenant key" })),
+        ));
+    }
+    let items = state
+        .service
+        .attestation_events(&tenant, query.limit.unwrap_or(50))
+        .await
+        .map_err(map_error)?;
+    Ok(Json(json!({ "items": items })))
+}
+
+/// Public provider webhook receiver.
+///
+/// The URL token selects the tenant and signing secret; the provider's signature authenticates
+/// the body. The raw bytes are read before any JSON parsing so the signature covers exactly
+/// what the provider signed.
+async fn provider_webhook_handler(
+    State(state): State<Arc<AppState>>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<(StatusCode, Json<crate::attestations::AttestationIngest>), (StatusCode, Json<Value>)> {
+    let signature = headers
+        .get("stripe-signature")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let provider_headers = crate::attestations::ProviderHeaders {
+        signature,
+        event_id: headers
+            .get("x-github-delivery")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string),
+    };
+    let ingest = state
+        .service
+        .ingest_provider_event(&token, provider_headers, &body)
+        .await
+        .map_err(map_error)?;
+    let status = match ingest.status.as_str() {
+        "recorded" => StatusCode::CREATED,
+        "duplicate" => StatusCode::OK,
+        // Verified but unbindable/no-op: 202 so the provider stops retrying while the
+        // evidence stays visible in `/v1/attestation-events`.
+        _ => StatusCode::ACCEPTED,
+    };
+    Ok((status, Json(ingest)))
 }
 
 // ── Verification (public: no API key required) ──────────────────────────────

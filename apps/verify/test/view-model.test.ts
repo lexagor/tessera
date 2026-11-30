@@ -87,3 +87,37 @@ test("labels a denial as policy-denial, not an executed action", () => {
   assert.equal(denial.entities.find((entity) => entity.id === "credential")?.state, "missing");
   assert.match(denial.summary, /denied/);
 });
+
+test("a provider-attested outcome is labelled above plain observation", () => {
+  const eventHash = `0x${"ab".repeat(32)}`;
+  const attested = buildTrustView({
+    authorization: fixture.receipt,
+    outcome: {
+      ...fixture.receipt,
+      outcome: {
+        status: "success",
+        source: "provider_attested",
+        resultHash: eventHash,
+        externalRef: "re_1",
+        completedAt: "2026-11-11T12:00:05Z",
+        attestation: {
+          provider: "stripe",
+          method: "stripe-signature-hmac-sha256",
+          eventId: "evt_1",
+          eventType: "refund.updated",
+          eventHash,
+          verifiedAt: "2026-11-11T12:00:06Z",
+        },
+      },
+    },
+    verification: { valid: true, recovered: fixture.expectedSigner },
+  });
+  assert.equal(attested.enforcement.level, "Level 1+");
+  const entity = attested.entities.find((item) => item.id === "provider-attestation");
+  assert.equal(entity?.state, "valid");
+  assert.match(String(entity?.title), /stripe refund\.updated/);
+  assert.equal(
+    attested.entities.find((item) => item.id === "outcome")?.detail,
+    "Provider-signed event, signature verified by the broker",
+  );
+});

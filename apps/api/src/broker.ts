@@ -95,6 +95,56 @@ export function decideApproval(
   );
 }
 
+/// Provider webhook endpoints configured for an environment.
+export function listAttestationEndpoints(
+  environment: EnvironmentWithKey,
+): Promise<{ items: Record<string, unknown>[] }> {
+  return request("/v1/attestation-endpoints", { method: "GET" }, environment);
+}
+
+/// Register a provider webhook endpoint. The returned URL is the only copy of the token, so
+/// the caller must persist or display it immediately; the broker keeps only its hash.
+export function createAttestationEndpoint(
+  environment: EnvironmentWithKey,
+  body: { provider: string; secret: string; toleranceSeconds?: number },
+): Promise<{ id: string; provider: string; path: string }> {
+  return request(
+    "/v1/attestation-endpoints",
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: env.BROKER_ADMIN_TOKEN
+        ? { "x-tessera-admin": env.BROKER_ADMIN_TOKEN }
+        : {},
+    },
+    environment,
+  );
+}
+
+export function revokeAttestationEndpoint(
+  environment: EnvironmentWithKey,
+  id: string,
+): Promise<Record<string, unknown>> {
+  return request(
+    `/v1/attestation-endpoints/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+      headers: env.BROKER_ADMIN_TOKEN
+        ? { "x-tessera-admin": env.BROKER_ADMIN_TOKEN }
+        : {},
+    },
+    environment,
+  );
+}
+
+/// Attestation events the broker accepted, refused to bind, or deduplicated.
+export function listAttestationEvents(
+  environment: EnvironmentWithKey,
+  limit = 50,
+): Promise<{ items: Record<string, unknown>[] }> {
+  return request(`/v1/attestation-events?limit=${limit}`, { method: "GET" }, environment);
+}
+
 export async function createBrokerKey(
   tenant: string,
   name: string,

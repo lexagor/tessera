@@ -11,6 +11,8 @@ pub mod anchoring;
 pub mod anchoring_pg;
 pub mod approvals;
 pub mod approvals_pg;
+pub mod attestations;
+pub mod attestations_pg;
 pub mod auth;
 pub mod auth_pg;
 pub mod authority;

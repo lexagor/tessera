@@ -175,6 +175,8 @@ pub struct BrokerConfig {
     pub tool_rate_limits: Vec<(String, u32)>,
     /// Default lifetime (seconds) of a human-approval hold. Hard-capped at 24h in the broker.
     pub approval_ttl_seconds: u32,
+    /// Replay window (seconds) for provider attestation signature timestamps.
+    pub attestation_tolerance_seconds: u64,
     /// Default credential lifetime in seconds.
     pub default_credential_ttl_seconds: u32,
     /// Hard ceiling on credential lifetime in seconds.
@@ -279,6 +281,12 @@ impl BrokerConfig {
                 .ok()
                 .map(|raw| parse_tool_rate_limits(&raw))
                 .unwrap_or_default(),
+            attestation_tolerance_seconds: std::env::var("ATTESTATION_TOLERANCE_SECONDS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(300)
+                .clamp(30, 86_400),
             approval_ttl_seconds: std::env::var("APPROVAL_TTL_SECONDS")
                 .ok()
                 .and_then(|s| s.parse().ok())

@@ -18,8 +18,7 @@ export function randomToken(bytes = 32): string {
 
 export function sha256(value: string): string {
   // Inputs are high-entropy random API keys, session tokens, and verification tokens; this is
-  // a lookup digest, not password storage. The CodeQL password-hash query cannot tell them apart.
-  // codeql[js/insufficient-password-hash]
+  // a lookup digest, not password storage.
   return createHash("sha256").update(value).digest("hex");
 }
 

@@ -78,7 +78,9 @@ const writeRateLimit = rateLimit({
     // a logged-in caller cannot rotate a fake header for a fresh bucket.
     const apiKey = c.req.header("x-api-key") || c.req.header("authorization");
     if (agentWritePath.test(c.req.path)) {
-      return apiKey ? `agent:${sha256(apiKey)}` : `ip:${clientIp(c)}`;
+      // The key prefix is already non-secret and stored for display, so it is a safe,
+      // non-reversible-enough bucket identifier without keeping the full key in Redis.
+      return apiKey ? `agent:${keyPrefix(apiKey)}` : `ip:${clientIp(c)}`;
     }
     const session = getCookie(c, sessionCookieName());
     if (session) return `session:${sha256(session)}`;

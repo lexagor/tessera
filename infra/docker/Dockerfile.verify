@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS build
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS build
 RUN corepack enable
 WORKDIR /app
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml ./
@@ -14,7 +14,7 @@ RUN pnpm --filter @tessera/verify-app... build
 
 FROM caddy:2-alpine@sha256:78bd35025c7ba85961dd149ae670315129954e77abe2383ac47c89106b35ade9
 COPY --from=build /app/apps/verify/dist /srv
-RUN printf ':8080 {\n\thandle_path /verify/* {\n\t\troot * /srv\n\t\ttry_files {path} /index.html\n\t\tfile_server\n\t}\n\thandle /verify {\n\t\tredir /verify/ 302\n\t}\n}\n' > /etc/caddy/Caddyfile
+RUN printf ':8080 {\n\thandle_path /verify/* {\n\t\troot * /srv\n\t\t@assets path /assets/*\n\t\theader @assets Cache-Control "public, max-age=31536000, immutable"\n\t\thandle /assets/* {\n\t\t\tfile_server\n\t\t}\n\t\thandle {\n\t\t\ttry_files {path} /index.html\n\t\t\tfile_server\n\t\t}\n\t}\n\thandle /verify {\n\t\tredir * /verify/ 302\n\t}\n}\n' > /etc/caddy/Caddyfile
 RUN addgroup -S caddy && adduser -S -D -H -G caddy caddy
 RUN mkdir -p /config /data && chown -R caddy:caddy /config /data /srv
 USER caddy

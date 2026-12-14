@@ -26,22 +26,11 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-function outcomeReceipt(): Record<string, any> {
-  const receipt = structuredClone(fixture.receipt);
-  const resultHash = `0x${"ab".repeat(32)}`;
-  receipt.authorizationReceiptId = fixture.expectedPayloadHash;
-  receipt.prev = `0x${"cd".repeat(32)}`;
-  receipt.call.resultHash = resultHash;
-  receipt.outcome = {
-    status: "success",
-    source: "broker_observed",
-    resultHash,
-    completedAt: "2026-11-11T12:00:05Z",
-  };
-  return receipt;
-}
-
-const outcome = outcomeReceipt();
+// A properly signed outcome for the fixture authorization, so verification-on-write exercises
+// the positive path instead of a cloned-but-unsigned record.
+const outcome = JSON.parse(
+  readFileSync(new URL("./fixtures/outcome-v2-signed.json", import.meta.url), "utf8"),
+) as Record<string, any>;
 const outcomeReceiptId = `0x${"ef".repeat(32)}`;
 const liveActionId = `action_${Date.now()}`;
 
@@ -161,10 +150,10 @@ const broker = createServer(async (req: IncomingMessage, res: ServerResponse) =>
         {
           id: "kev_1",
           kind: "authority.revoked",
-          key_id: "grant_stripe_1",
-          key_name: "grant_stripe_1",
+          keyId: "grant_stripe_1",
+          keyName: "grant_stripe_1",
           at: "2026-11-11T12:00:00Z",
-          event_hash: `0x${"11".repeat(32)}`,
+          eventHash: `0x${"11".repeat(32)}`,
           details: { transitionType: "authority.revoked", target: "grant_stripe_1" },
         },
       ],
@@ -363,10 +352,31 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   assert.equal(detail.status, 200);
   const detailBody = (await detail.json()) as {
     outcomeStatus: string;
+    verified: boolean;
     payload: { outcome?: { outcome?: { source?: string } } };
   };
   assert.equal(detailBody.outcomeStatus, "success");
+  assert.equal(detailBody.verified, true);
   assert.equal(detailBody.payload.outcome?.outcome?.source, "broker_observed");
+
+  const highView = await app.request(
+    `/v1/actions?view=high&environmentId=${environment.id}`,
+    { headers: auth },
+  );
+  assert.equal(highView.status, 200);
+  assert.equal(((await highView.json()) as { items: unknown[] }).items.length, 1);
+  const attentionView = await app.request(
+    `/v1/actions?view=attention&environmentId=${environment.id}`,
+    { headers: auth },
+  );
+  assert.equal(attentionView.status, 200);
+  assert.equal(((await attentionView.json()) as { items: unknown[] }).items.length, 0);
+  assert.equal(
+    (await app.request(`/v1/actions?view=bogus&environmentId=${environment.id}`, {
+      headers: auth,
+    })).status,
+    400,
+  );
   const agentReceipt = await app.request(
     `/v1/actions/${authorization.actionId}/agent-receipt`,
     { headers: auth },
@@ -442,6 +452,10 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
 
   assert.equal((await app.request("/v1/agents", { headers: auth })).status, 200);
   assert.equal((await app.request("/v1/usage", { headers: auth })).status, 200);
+  assert.equal(
+    (await app.request(`/v1/integrity?environmentId=${environment.id}`, { headers: auth })).status,
+    200,
+  );
   assert.equal((await app.request("/v1/audit", { headers: auth })).status, 200);
 
   const integrations = await app.request(`/v1/integrations?environmentId=${environment.id}`, { headers: auth });

@@ -49,7 +49,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
   const query = useQuery({
     queryKey: ["command-search", environmentId, search],
-    queryFn: () => api<SearchResult>(`/v1/search?q=${encodeURIComponent(search)}`),
+    queryFn: () =>
+      api<SearchResult>(
+        `/v1/search?q=${encodeURIComponent(search)}${environmentId ? `&environmentId=${encodeURIComponent(environmentId)}` : ""}`,
+      ),
     enabled: open && search.trim().length >= 2,
     staleTime: 10_000,
   });

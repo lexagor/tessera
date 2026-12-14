@@ -71,6 +71,30 @@ test("rejects an unsupported schema version", () => {
   assert.ok(validateReceipt(receipt as unknown as ReceiptV2).some((error) => error.includes("unsupported")));
 });
 
+test("returns validation errors instead of throwing on malformed v2 input", () => {
+  const inputs: unknown[] = [
+    null,
+    { v: 2 },
+    { v: 2, grant: {} },
+    {
+      v: 2,
+      authorization: {},
+      call: {},
+      grant: {},
+      intent: {},
+      policy: {},
+      principal: {},
+      agentMeta: {},
+      attestation: {},
+    },
+  ];
+  for (const input of inputs) {
+    const errors = validateReceipt(input as ReceiptV2);
+    assert.ok(Array.isArray(errors));
+    assert.ok(errors.length > 0);
+  }
+});
+
 // ── Approval binding ────────────────────────────────────────────────────────
 
 function withApproval(): ReceiptV2 {

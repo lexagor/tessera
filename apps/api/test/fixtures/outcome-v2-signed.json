@@ -1,0 +1,87 @@
+{
+  "v": 2,
+  "tenant": "acme",
+  "agent": "billing-agent",
+  "user": "user_42",
+  "intentHash": "0x1111111111111111111111111111111111111111111111111111111111111111",
+  "authorization": {
+    "decision": "allow",
+    "policy": "acme-refunds",
+    "policyVersion": 7,
+    "resource": "stripe:refunds.create",
+    "anomalyScore": 0,
+    "policyHash": "0x9999999999999999999999999999999999999999999999999999999999999999"
+  },
+  "call": {
+    "tool": "stripe.refunds.create",
+    "argsHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+    "resultHash": "0xabababababababababababababababababababababababababababababababab",
+    "toolHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "grant": {
+    "provider": "stripe",
+    "ttlS": 30,
+    "singleUse": true,
+    "status": "issued"
+  },
+  "ts": "2026-11-11T12:00:05Z",
+  "nonce": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+  "prev": "0x29e332ed7b71d623480cfe6043fed84c307a036677206858c9e09694c0d26eb1",
+  "actionId": "action_v2_fixture",
+  "principal": {
+    "principalId": "user_42",
+    "principalType": "user",
+    "authorityRef": "oauth_grant_9f2",
+    "authorityHash": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "verifiedAt": "2026-11-06T11:59:00Z",
+    "verificationMethod": "oidc"
+  },
+  "agentMeta": {
+    "agentId": "billing-agent",
+    "agentVersion": "1.2.0",
+    "modelId": "gpt-5",
+    "operatorId": "acme",
+    "environment": "production"
+  },
+  "intent": {
+    "intentHash": "0x1111111111111111111111111111111111111111111111111111111111111111",
+    "requestedScopes": [
+      "refunds.create"
+    ],
+    "riskClass": "money-movement",
+    "declaredPurpose": "refund a duplicate charge"
+  },
+  "policy": {
+    "policyId": "acme-refunds",
+    "policyVersion": 7,
+    "policyHash": "0x9999999999999999999999999999999999999999999999999999999999999999",
+    "decision": "allow",
+    "reasonCode": "grant 'stripe:refunds.create' matched",
+    "evaluatedInputsHash": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "evaluatorVersion": "tessera-policy-v1"
+  },
+  "credential": {
+    "issuer": "stripe",
+    "credentialType": "broker_grant",
+    "thumbprint": "0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "scopes": [
+      "refunds.create"
+    ],
+    "ttlSeconds": 30,
+    "singleUse": true,
+    "issuanceId": "grant_fixture"
+  },
+  "attestation": {
+    "signerKeyId": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+    "signatureAlg": "secp256k1-eip712",
+    "timestamp": "2026-11-06T12:00:00Z"
+  },
+  "signature": "0xa04fef3f59f20cbdc5972f952849ab3999f3c175f438f30003be3bd0a50d14a310b36fbfe7744ca4974ac556478be8790cecccfe075ce1c6c6da369001e1ae911b",
+  "authorizationReceiptId": "0x29e332ed7b71d623480cfe6043fed84c307a036677206858c9e09694c0d26eb1",
+  "outcome": {
+    "status": "success",
+    "source": "broker_observed",
+    "resultHash": "0xabababababababababababababababababababababababababababababababab",
+    "completedAt": "2026-11-11T12:00:05Z"
+  }
+}

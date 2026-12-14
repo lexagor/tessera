@@ -14,7 +14,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { marked } from "marked";
@@ -57,17 +57,67 @@ function slugOf(file) {
   return rel.split(/[\\/]/).join("-");
 }
 
-/** Rewrite intra-doc markdown links to generated .html links. */
-function rewriteLinks(html) {
-  return html
-    .replace(/href="([^"]+?)\.md"/g, (_, p) => `href="${p.split("/").join("-")}.html"`)
-    .replace(/href="\.\.\/([^"]+?)\.md"/g, (_, p) => `href="${p.split("/").join("-")}.html"`);
-}
-
 const sources = listMarkdown(DOCS)
   .map((file) => ({ file, slug: slugOf(file), title: titleOf(file) }))
   .filter((source) => PUBLIC_DOCS.has(source.slug))
   .sort((a, b) => a.slug.localeCompare(b.slug));
+
+/** Published pages, keyed by their path relative to `docs/` without the `.md` suffix. */
+const publishedByRelativePath = new Map(
+  sources.map((source) => [
+    relative(DOCS, source.file).replace(/\.md$/, "").split("\\").join("/"),
+    source.slug,
+  ]),
+);
+
+function githubBlobUrl(repoRelativePath) {
+  return `${GITHUB_URL}/blob/main/${repoRelativePath.split("\\").join("/")}`;
+}
+
+/**
+ * Rewrite links relative to the source markdown file.
+ *
+ * - A link to a published doc becomes the generated `/docs/<slug>.html` page.
+ * - A link to another repository file (an unpublished doc, `SECURITY.md`, a config file)
+ *   becomes a GitHub blob link instead of a dead path on the static site.
+ * - Links already pointing at a site path, an external URL, or an anchor are left alone.
+ */
+function rewriteLinks(html, sourceFile) {
+  const sourceDir = dirname(sourceFile);
+  return html.replace(/href="([^"]+)"/g, (match, href) => {
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/|#)/i.test(href)) return match;
+    const hashIndex = href.indexOf("#");
+    const pathPart = hashIndex === -1 ? href : href.slice(0, hashIndex);
+    const hash = hashIndex === -1 ? "" : href.slice(hashIndex);
+    if (!pathPart) return match;
+
+    let target;
+    try {
+      target = resolve(sourceDir, decodeURIComponent(pathPart));
+    } catch {
+      return match;
+    }
+
+    const relativeToDocs = relative(DOCS, target).split("\\").join("/");
+    if (!relativeToDocs.startsWith("..")) {
+      if (!relativeToDocs.endsWith(".md")) return match;
+      const slug = publishedByRelativePath.get(relativeToDocs.slice(0, -".md".length));
+      return slug
+        ? `href="/docs/${slug}.html${hash}"`
+        : `href="${githubBlobUrl(`docs/${relativeToDocs}`)}${hash}"`;
+    }
+
+    const relativeToRoot = relative(ROOT, target).split("\\").join("/");
+    if (
+      !relativeToRoot.startsWith("..") &&
+      existsSync(target) &&
+      !relativeToRoot.endsWith(".html")
+    ) {
+      return `href="${githubBlobUrl(relativeToRoot)}${hash}"`;
+    }
+    return match;
+  });
+}
 
 if (sources.some((s) => relative(DOCS, s.file).startsWith("strategy/"))) {
   throw new Error("refusing to publish the confidential strategy pack");
@@ -84,34 +134,48 @@ function nav(currentSlug) {
   const items = sources
     .map(
       (s) =>
-        `<li><a href="${s.slug}.html"${
-          s.slug === currentSlug ? ' class="active"' : ""
+        `<li><a href="/docs/${s.slug}.html"${
+          s.slug === currentSlug ? ' class="active" aria-current="page"' : ""
         }>${escapeHtml(s.title)}</a></li>`,
     )
     .join("");
-  return `<nav class="sidebar"><a class="brand" href="../index.html">${SITE_NAME}</a>
+  return `<nav class="sidebar"><a class="brand" href="/">${SITE_NAME}</a>
     <p class="tagline">${TAGLINE}</p>
     <input id="doc-search" class="doc-search" type="search" placeholder="Search docs" aria-label="Search docs" />
     <ul>${items}</ul>
-    <p class="links"><a href="index.html">Docs home</a></p></nav>`;
+    <p class="doc-search-empty" hidden>No docs match.</p>
+    <p class="links"><a href="/docs/index.html">Docs home</a></p></nav>`;
 }
 
 function page(title, body, slug) {
+  const description = `${title} — Tessera documentation.`;
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(title)} · ${SITE_NAME}</title>
-<meta name="description" content="${escapeHtml(title)} — Tessera documentation." />
+<meta name="description" content="${escapeHtml(description)}" />
+<meta name="theme-color" content="#fafafa" />
 <link rel="canonical" href="${SITE_URL}/docs/${slug}.html" />
+<meta property="og:type" content="article" />
+<meta property="og:site_name" content="${SITE_NAME}" />
+<meta property="og:title" content="${escapeHtml(title)} · ${SITE_NAME}" />
+<meta property="og:description" content="${escapeHtml(description)}" />
+<meta property="og:url" content="${SITE_URL}/docs/${slug}.html" />
+<meta property="og:image" content="${SITE_URL}/og.png" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="${escapeHtml(title)} · ${SITE_NAME}" />
+<meta name="twitter:description" content="${escapeHtml(description)}" />
+<meta name="twitter:image" content="${SITE_URL}/og.png" />
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-<link rel="stylesheet" href="../styles.css" />
+<link rel="stylesheet" href="/styles.css" />
 </head>
 <body class="doc">
+<a class="skip-link" href="#main">Skip to content</a>
 ${nav(slug)}
-<main class="content">${body}</main>
-<script src="../doc-search.js" defer></script>
+<main id="main" class="content">${body}</main>
+<script src="/doc-search.js" defer></script>
 </body>
 </html>`;
 }
@@ -121,15 +185,26 @@ function escapeHtml(s) {
 }
 
 // ── render docs ─────────────────────────────────────────────────────────────
+const searchIndex = [];
+function stripHtml(html) {
+  return html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&[a-z#0-9]+;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
 for (const { file, slug, title } of sources) {
   const md = readFileSync(file, "utf8");
-  const html = rewriteLinks(marked.parse(md));
+  const html = rewriteLinks(marked.parse(md), file);
   writeFileSync(join(OUT, "docs", `${slug}.html`), page(title, html, slug));
+  searchIndex.push({ slug, title: title.toLowerCase(), text: stripHtml(html).slice(0, 20_000) });
 }
+writeFileSync(join(OUT, "docs-search.json"), JSON.stringify(searchIndex));
 
 const docsIndex = `# Documentation
 
-${sources.map((s) => `- [${escapeHtml(s.title)}](${s.slug}.html)`).join("\n")}
+${sources.map((s) => `- [${escapeHtml(s.title)}](/docs/${s.slug}.html)`).join("\n")}
 `;
 writeFileSync(
   join(OUT, "docs", "index.html"),
@@ -176,6 +251,9 @@ const sitemapUrls = [
   `${SITE_URL}/proof/`,
   `${SITE_URL}/proof/live-denial.html`,
   `${SITE_URL}/proof/sandbox-action.html`,
+  `${SITE_URL}/proof/stripe-test-refund.html`,
+  `${SITE_URL}/proof/tamper-test.html`,
+  `${SITE_URL}/proof/reviewer-pack-sample.html`,
   ...sources.map((source) => `${SITE_URL}/docs/${source.slug}.html`),
 ];
 writeFileSync(

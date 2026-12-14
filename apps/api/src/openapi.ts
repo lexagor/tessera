@@ -11,6 +11,7 @@ export const openapi = {
     "/healthz": { get: { summary: "Liveness" } },
     "/readyz": { get: { summary: "Readiness (database + broker)" } },
     "/v1/me": { get: { summary: "Current user, org, role, environments" } },
+    "/v1/session": { get: { summary: "Current user, org, and role from the session" } },
     "/v1/org": { patch: { summary: "Rename the active organization" } },
     "/v1/org/export": { get: { summary: "Export organization metadata, members, and action read model as JSON" } },
     "/v1/org/deletion-request": { post: { summary: "Request deletion with a 30-day grace period" } },
@@ -26,14 +27,19 @@ export const openapi = {
       get: { summary: "Pending invites" },
       post: { summary: "Invite a member" },
     },
+    "/v1/invites/{id}": { delete: { summary: "Revoke a pending invite" } },
     "/v1/environments": {
       get: { summary: "List environments" },
       post: { summary: "Create an environment and broker tenant" },
+    },
+    "/v1/environments/{id}": {
+      delete: { summary: "Delete an environment and revoke its broker key (owner only)" },
     },
     "/v1/agent-keys": {
       get: { summary: "List agent keys and their human delegation binding" },
       post: { summary: "Create an agent API key (caller, owner-bound, or token-delegated)" },
     },
+    "/v1/agent-keys/{id}": { delete: { summary: "Revoke an agent API key" } },
     "/v1/authority-tokens": {
       post: { summary: "Mint a short-lived per-call authority token for an agent" },
     },
@@ -67,6 +73,9 @@ export const openapi = {
       post: { summary: "Record a signed authority transition" },
     },
     "/v1/agents": { get: { summary: "Agent summaries for the active environment" } },
+    "/v1/integrity": {
+      get: { summary: "Chain, anchor, and key-event integrity for the active environment" },
+    },
     "/v1/integrations": {
       get: { summary: "Integration coverage, provider catalog, and credential posture" },
       post: { summary: "Connect a provider, create its first policy, and issue a test action" },

@@ -59,6 +59,15 @@ export function PublicVerifyPage() {
   const credential = authorization.credential ?? {};
   const call = authorization.call ?? {};
   const valid = result.verification.valid;
+  const decision = String(
+    authorization.authorization?.decision ?? authorization.policy?.decision ?? "unknown",
+  );
+  const isDenial = decision === "deny";
+  const outcomeStatus = outcome?.outcome?.status;
+  const hasOutcome = outcomeStatus !== undefined && outcomeStatus !== null;
+  const credentialIssued = Boolean(
+    credential.credentialType || credential.issuer || credential.thumbprint,
+  );
 
   return (
     <div className="tf-login" style={{ alignItems: "start", paddingTop: 48 }}>
@@ -68,15 +77,24 @@ export function PublicVerifyPage() {
             <div>
               <p className="tf-kpi-label">Tessera verification</p>
               <h1 style={{ margin: "6px 0", fontSize: 30 }}>
-                {valid ? "Valid action record" : "Record could not be verified"}
+                {valid
+                  ? isDenial
+                    ? "Valid policy-denial record"
+                    : "Valid action record"
+                  : "Record could not be verified"}
               </h1>
             </div>
             <Badge tone={valid ? "ok" : "bad"}>{valid ? "valid" : "invalid"}</Badge>
           </div>
           <p className="tf-muted">
-            {String(authorization.agent ?? "The agent")} acted for{" "}
-            <strong>{String(principal.principalId ?? authorization.user ?? "a principal")}</strong>{" "}
-            through <span className="tf-inline-code">{String(call.tool ?? "a tool")}</span>.
+            {String(authorization.agent ?? "The agent")}
+            {isDenial ? " was denied for " : " acted for "}
+            <strong>{String(principal.principalId ?? authorization.user ?? "a principal")}</strong>
+            {isDenial ? " on " : " through "}
+            <span className="tf-inline-code">{String(call.tool ?? "a tool")}</span>
+            {isDenial
+              ? ` by policy ${String(policy.policyId ?? "—")} v${String(policy.policyVersion ?? "—")}.`
+              : "."}
           </p>
           <div className="tf-grid tf-grid-3">
             <Fact label="Decision" value={String(authorization.authorization?.decision ?? "—")} />
@@ -118,9 +136,27 @@ export function PublicVerifyPage() {
         <Card>
           <h2 style={{ margin: 0, fontSize: 18 }}>What this proves</h2>
           <ul className="tf-muted" style={{ margin: "10px 0 0", paddingLeft: 18 }}>
-            <li>The broker authorized this exact tool call under the recorded policy version.</li>
-            <li>The credential issued was scoped and bound to the arguments hash.</li>
-            <li>The linked outcome record was signed after execution and chains to the authorization.</li>
+            {isDenial ? (
+              <>
+                <li>The broker denied this exact tool call under the recorded policy version.</li>
+                <li>No credential was issued and no provider call was made.</li>
+              </>
+            ) : (
+              <>
+                <li>The broker authorized this exact tool call under the recorded policy version.</li>
+                {credentialIssued ? (
+                  <li>The credential issued was scoped and bound to the arguments hash.</li>
+                ) : null}
+                {hasOutcome ? (
+                  <li>
+                    The linked outcome record was signed after execution and chains to the
+                    authorization.
+                  </li>
+                ) : (
+                  <li>No outcome record was linked to this authorization.</li>
+                )}
+              </>
+            )}
             <li>Any modification to the record changes the payload hash and invalidates the signature.</li>
           </ul>
         </Card>

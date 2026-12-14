@@ -85,7 +85,7 @@ export async function buildAnalytics(input: {
     SELECT count(*)::int AS actions,
            count(*) FILTER (WHERE decision = 'allow')::int AS allowed,
            count(*) FILTER (WHERE decision = 'deny')::int AS denied,
-           count(*) FILTER (WHERE outcome_status IS NOT NULL)::int AS completed,
+           count(*) FILTER (WHERE outcome_status IN ('success', 'failure', 'timeout'))::int AS completed,
            count(*) FILTER (WHERE outcome_status = 'failure')::int AS failed,
            count(*) FILTER (WHERE verified IS TRUE)::int AS verified,
            count(*) FILTER (WHERE payload->'outcome'->'outcome'->>'source' = 'broker_observed')::int AS broker_observed,

@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1
 # Tessera control-plane API image.
 
-FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS base
+# Pinned to the current node:22-alpine manifest (Node 22.24.0). Build stages need npm/corepack;
+# the runtime stage removes them below.
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS base
 RUN corepack enable
 WORKDIR /app
 
@@ -18,6 +20,11 @@ RUN pnpm --filter @tessera/api... build
 
 FROM base AS runtime
 ENV NODE_ENV=production
+# The API runs `node dist/index.js`; it needs neither npm nor corepack. Removing the bundled npm
+# tree also removes third-party code from the image that the app never executes.
+RUN rm -rf /usr/local/lib/node_modules/npm \
+      /usr/local/lib/node_modules/corepack \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=build /app/packages ./packages

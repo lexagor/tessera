@@ -37,15 +37,25 @@ function usage(): never {
   process.exit(2);
 }
 
-function argValue(args: string[], name: string): string | undefined {
-  const index = args.indexOf(name);
-  if (index === -1) return undefined;
-  return args[index + 1];
-}
-
 const args = process.argv.slice(2);
 if (args.length === 0 || args.includes("--help") || args.includes("-h")) usage();
-const file = args.find((arg) => !arg.startsWith("--")) ?? usage();
+const valueFlags = new Set(["--chain-id", "--contract", "--expected-signer"]);
+const options = new Map<string, string>();
+let file: string | undefined;
+for (let index = 0; index < args.length; index += 1) {
+  const arg = args[index]!;
+  if (arg === "--json") continue;
+  if (valueFlags.has(arg)) {
+    const value = args[index + 1];
+    if (value === undefined || value.startsWith("--")) usage();
+    options.set(arg, value);
+    index += 1;
+    continue;
+  }
+  if (arg.startsWith("--") || file) usage();
+  file = arg;
+}
+if (!file) usage();
 
 let input: Input;
 try {
@@ -55,14 +65,14 @@ try {
   process.exit(2);
 }
 
-const chainId = argValue(args, "--chain-id") ?? input.domain?.chainId;
-const contract = argValue(args, "--contract") ?? input.domain?.verifyingContract;
+const chainId = options.get("--chain-id") ?? input.domain?.chainId;
+const contract = options.get("--contract") ?? input.domain?.verifyingContract;
 if (chainId === undefined || !contract) {
   console.error("domain required: pass --chain-id and --contract or include domain in the file");
   process.exit(2);
 }
 const domain: VerifyDomain = { chainId: Number(chainId), verifyingContract: contract };
-const expectedSigner = argValue(args, "--expected-signer");
+const expectedSigner = options.get("--expected-signer");
 
 let result;
 if (input.entries) {

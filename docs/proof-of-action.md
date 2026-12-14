@@ -29,7 +29,7 @@ portable evidence.
 3. **Verify.** The open-source verifier checks the record offline, without trusting Tessera or
    the vendor. Verification is free.
 4. **Prove.** A verification page and exportable evidence pack map records to SOC 2,
-   ISO 42001, EU AI Act Art. 12/26, FINRA, SEC 17a-4, and DORA.
+   ISO 42001, EU AI Act Art. 12/26, NIST AI RMF, and DORA.
 
 ## Beachhead ICP
 

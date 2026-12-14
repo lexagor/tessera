@@ -23,7 +23,7 @@ Fintech, dev-tool, and vertical-agent companies are the best first fits.
 - **White-glove integration.** We pair with your engineer to wrap the first tool call end to
   end and produce a verification page.
 - **Evidence pack.** JSON + human-readable export mapped to SOC 2, ISO 42001, EU AI Act
-  Art. 12/26, FINRA, SEC 17a-4, and DORA.
+  Art. 12/26, NIST AI RMF, and DORA.
 - **Discuss a paid pilot** after the pilot if the evidence answers the reviewer.
 
 ## What we need

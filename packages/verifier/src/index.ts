@@ -31,6 +31,7 @@ export interface VerifyChainResult {
   valid: boolean;
   length: number;
   recovered?: string;
+  matchesExpected?: boolean;
   errors: string[];
 }
 
@@ -160,6 +161,7 @@ export function verifyChain(
   if (entries.length === 0) errors.push("chain is empty");
   let previous: string | null = null;
   let recovered: string | undefined;
+  const signers = new Set<string>();
   for (const [index, entry] of entries.entries()) {
     const receipt = entry.receipt;
     const result = verifyReceipt(receipt, domain, expectedSigner);
@@ -169,6 +171,7 @@ export function verifyChain(
       errors.push(`entry ${index}: payload hash does not match the receipt`);
     }
     if (result.recovered) {
+      signers.add(result.recovered.toLowerCase());
       if (!recovered) recovered = result.recovered;
       else if (recovered.toLowerCase() !== result.recovered.toLowerCase()) {
         errors.push("chain contains more than one signer");
@@ -178,10 +181,22 @@ export function verifyChain(
     if (prev !== previous) errors.push(`entry ${index}: prev link does not match`);
     previous = result.payloadHash;
   }
-  if (expectedSigner && recovered && recovered.toLowerCase() !== expectedSigner.toLowerCase()) {
-    errors.push("recovered signer does not match expectedSigner");
+  const expected = expectedSigner?.toLowerCase();
+  if (expected) {
+    for (const signer of signers) {
+      if (signer !== expected) errors.push("recovered signer does not match expectedSigner");
+    }
   }
-  return { valid: errors.length === 0, length: entries.length, ...(recovered ? { recovered } : {}), errors };
+  const matchesExpected = expected && signers.size
+    ? [...signers].every((signer) => signer === expected)
+    : undefined;
+  return {
+    valid: errors.length === 0,
+    length: entries.length,
+    ...(recovered ? { recovered } : {}),
+    ...(matchesExpected === undefined ? {} : { matchesExpected }),
+    errors,
+  };
 }
 
 /**
@@ -200,6 +215,22 @@ export function verifyAction(
   const out = verifyReceipt(outcome, domain, expectedSigner);
   errors.push(...auth.errors.map((e) => `authorization: ${e}`));
   errors.push(...out.errors.map((e) => `outcome: ${e}`));
+  const expected = expectedSigner?.toLowerCase();
+  if (expected) {
+    if (auth.recovered && auth.recovered.toLowerCase() !== expected) {
+      errors.push("authorization: recovered signer does not match expectedSigner");
+    }
+    if (out.recovered && out.recovered.toLowerCase() !== expected) {
+      errors.push("outcome: recovered signer does not match expectedSigner");
+    }
+  }
+  if (
+    auth.recovered &&
+    out.recovered &&
+    auth.recovered.toLowerCase() !== out.recovered.toLowerCase()
+  ) {
+    errors.push("authorization and outcome were signed by different signers");
+  }
   const authActionId = isReceiptV2(authorization) ? authorization.actionId : undefined;
   const outcomeActionId = isReceiptV2(outcome) ? outcome.actionId : undefined;
   if (authActionId && outcomeActionId && authActionId !== outcomeActionId) {
@@ -211,10 +242,14 @@ export function verifyAction(
   if (!linkedByPrev && !linkedById) {
     errors.push("outcome does not link to authorization");
   }
+  const matchesExpected = expected && auth.recovered && out.recovered
+    ? auth.recovered.toLowerCase() === expected && out.recovered.toLowerCase() === expected
+    : undefined;
   return {
     valid: errors.length === 0,
     length: 2,
     ...(auth.recovered ? { recovered: auth.recovered } : {}),
+    ...(matchesExpected === undefined ? {} : { matchesExpected }),
     errors,
   };
 }

@@ -161,10 +161,10 @@ export function ActionDetailPage() {
           </strong>
           <span>
             {verified
-              ? "This record was checked against the broker signature and chain."
+              ? "This record was checked against the broker signature and its authorization/outcome link."
               : verificationKnown
                 ? action.verification?.errors.join(" · ")
-                : "Open this record with the verifier to check its signature and chain."}
+                : "Open this record with the verifier to check its signature and authorization/outcome link."}
           </span>
         </div>
         {signer ? <span className="tf-mono tf-muted">{shortHash(signer, 16)}</span> : null}

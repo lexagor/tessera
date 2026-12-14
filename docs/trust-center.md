@@ -51,7 +51,8 @@ account. Revoking the link does not alter the underlying records.
 - SOC 2 Type I/II and a third-party pen test are on the roadmap, not current claims.
 - Auth0 OIDC login is live. Direct broker-side OIDC/JWKS authority-token verification and
   enterprise Okta/Entra validation remain future work beyond the current API-minted HS256 mode.
-- SCIM Users and role-mapped Groups are implemented; self-service customer SSO, approvals, and multi-region HA are post-pilot work.
+- SCIM Users and role-mapped Groups are implemented; self-service customer SSO and
+  multi-region HA are post-pilot work.
 - The authority-token replay cache is Redis-backed when `REDIS_URL` is set; without Redis it
   is per-process, so multi-replica deployments must configure Redis for cross-replica replay
   protection.

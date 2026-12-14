@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+### Fixed — verification, control plane, and public site
+
+- **Action-pair verification no longer ignores the signer.** `verifyAction` now rejects an
+  authorization/outcome pair when either receipt was not signed by the expected signer or when
+  the two receipts were signed by different keys. Chain results also report `matchesExpected`.
+  The web verifier applies a proof bundle's embedded EIP-712 domain before checking it, and it
+  no longer copies a signer claimed inside an untrusted record into "expected signer".
+- **The public verifier labels provenance honestly.** A bearer credential with an
+  agent-reported outcome is Level 2 again (the previous check treated every credential
+  thumbprint as a broker-held grant). The chain step reflects actual chain verification rather
+  than "a chain exists".
+- **Portal environment-scoped state.** Revoking an agent key uses the selected environment;
+  switching environments resets policy drafts, action cursors, and one-time key display; the
+  command palette's search is environment-scoped; the Transitions page reads the broker's
+  camelCase key-event fields and no longer shows the previous environment's ledger or a
+  misleading "verified" badge before data loads.
+- **Action queues are server-side.** `/v1/actions` accepts `view=attention|blocked|high|unverified`
+  so the portal's attention, blocked, high-risk, and unverified views paginate over matching
+  rows instead of filtering a single 100-row page. Completed actions exclude policy denials in
+  analytics, notifications, and the portal, and persisted records are verified on write (and
+  re-verified when the outcome changes) rather than only when someone opens the detail page.
+- **Quota and seat accounting.** `/v1/usage` reports the same org-wide monthly basis that
+  `/v1/authorize` enforces; expired invites no longer consume seats; duplicate pending invites
+  are rejected; SCIM user and group provisioning enforces the plan seat limit.
+- **Working sets and team hygiene.** Public verification claims now depend on the recorded
+  decision and whether a credential/outcome exists; team invites show an expired state and can
+  be revoked; notification read state follows the alert revision; the Overview page derives
+  proof health from `/v1/integrity` and no longer draws synthetic per-agent sparklines.
+- **Site publishing.** Deep links under `/docs` resolve (root-absolute generated links plus a
+  `/docs` redirect); `provider-attestations` and `github-action` docs are published; relative
+  links to repository files become GitHub links; the sitemap covers every proof page;
+  `/llms.txt` is served; docs search now matches body text, not only sidebar titles.
+- **Edge and container configuration.** Verify-domain `/` and `/verify` redirect to `/verify/`
+  instead of returning an empty 200; `www` redirects to the apex with a certificate;
+  `/app/*` redirects strip the prefix; portal/verifier SPA fallback no longer turns missing
+  hashed assets into HTML; hashed assets are immutable; verification-link pages send
+  `X-Robots-Tag: noindex`; the CSP hash is computed from the built landing page.
+- **Dependencies and images.** `serde_json` is bumped to 1.0.157 for the published advisories;
+  the Node build image digest is refreshed and npm/corepack are removed from the API runtime
+  image; the image no longer ships the bundled npm `cross-spawn` that Trivy flagged. Dependabot
+  now covers Python and groups Actions/Docker updates; CI declares read-only permissions and
+  runs the new built-site link checker.
+
 ### Security
 
 - **`ReceiptAnchor` access control.** Anchoring was permissionless: the `onlyTenant` modifier was

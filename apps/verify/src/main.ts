@@ -107,6 +107,21 @@ function resetTamper(): void {
   tamperNote.hidden = true;
 }
 
+function showError(message: string): void {
+  result.hidden = false;
+  verdict.textContent = "Could not verify";
+  verdict.className = "verdict invalid";
+  details.textContent = message;
+  trustPanel.hidden = true;
+}
+
+function setLinkRecordVisible(visible: boolean): void {
+  downloadProof.hidden = !visible;
+  copyProof.hidden = !visible;
+  const detailsElement = linkRecord.closest("details");
+  if (detailsElement) detailsElement.hidden = !visible;
+}
+
 function renderTrust(
   records: { authorization?: Record<string, any>; outcome?: Record<string, any> | null; chainLength?: number },
   output: { valid: boolean; recovered?: string },
@@ -180,15 +195,20 @@ function verify(): void {
       outcome?: AnyReceipt;
       entries?: ChainEntry[];
       v?: number;
+      domain?: { chainId?: unknown; verifyingContract?: unknown };
     };
-    const d = domain();
-    const records = extractRecords(body);
-    if (!expectedSigner()) {
-      const attestationSigner = (records.authorization?.attestation as Record<string, any> | undefined)?.signerKeyId;
-      if (typeof attestationSigner === "string" && /^0x[0-9a-fA-F]{40}$/.test(attestationSigner)) {
-        $<HTMLInputElement>("expected-signer").value = attestationSigner;
+    // Proof bundles carry the EIP-712 domain they were signed under. Apply it before
+    // verifying so a pasted or uploaded record is checked against its own domain instead
+    // of the form defaults.
+    if (body.domain && typeof body.domain === "object") {
+      const chainId = Number(body.domain.chainId);
+      if (Number.isFinite(chainId)) $<HTMLInputElement>("chain-id").value = String(chainId);
+      if (typeof body.domain.verifyingContract === "string") {
+        $<HTMLInputElement>("contract").value = body.domain.verifyingContract;
       }
     }
+    const d = domain();
+    const records = extractRecords(body);
     const signer = expectedSigner();
     if (body.entries) {
       render("chain", verifyChain(body.entries, d, signer), records);
@@ -231,12 +251,13 @@ async function loadSample(): Promise<void> {
 }
 
 $<HTMLButtonElement>("verify").addEventListener("click", verify);
-$<HTMLButtonElement>("sample").addEventListener("click", () => {
-  void loadSample();
-});
-$<HTMLButtonElement>("hero-sample").addEventListener("click", () => {
-  void loadSample();
-});
+function loadSampleSafely(): void {
+  void loadSample().catch((error: unknown) => {
+    showError(error instanceof Error ? error.message : String(error));
+  });
+}
+$<HTMLButtonElement>("sample").addEventListener("click", loadSampleSafely);
+$<HTMLButtonElement>("hero-sample").addEventListener("click", loadSampleSafely);
 $<HTMLButtonElement>("clear").addEventListener("click", () => {
   input.value = "";
   result.hidden = true;
@@ -297,6 +318,9 @@ async function loadVerificationLink(token: string): Promise<void> {
   linkTitle.textContent = "Verification link";
   linkSummary.textContent = "Loading the signed record…";
   linkFacts.replaceChildren();
+  currentProof = null;
+  linkRecord.textContent = "";
+  setLinkRecordVisible(false);
   resetTamper();
   try {
     const response = await fetch(`${API_BASE.replace(/\/$/, "")}/v1/public/verify/${encodeURIComponent(token)}`);
@@ -323,13 +347,14 @@ async function loadVerificationLink(token: string): Promise<void> {
         : { domain: body.domain, receipt: authorization }
       : body.records;
     linkRecord.textContent = JSON.stringify(currentProof, null, 2);
+    setLinkRecordVisible(true);
     linkFacts.append(
       fact("Decision", String(authorization?.authorization?.decision ?? "—")),
       fact("Outcome", String(outcome?.outcome?.status ?? "not recorded")),
       fact("Outcome source", String(outcome?.outcome?.source ?? "—")),
       fact("Policy", `${policy?.policyId ?? "—"} v${policy?.policyVersion ?? "—"}`),
       fact("Credential", String(authorization?.credential?.credentialType ?? authorization?.credential?.issuer ?? "—")),
-      fact("Expires", new Date(body.expiresAt).toLocaleString()),
+      fact("Expires", new Date(body.expiresAt).toISOString()),
       fact("Signer", body.signer ?? body.verification.recovered ?? "—"),
     );
     if (body.domain) {
@@ -343,6 +368,8 @@ async function loadVerificationLink(token: string): Promise<void> {
     linkTitle.textContent = "Link unavailable";
     linkTitle.style.color = "var(--bad)";
     linkSummary.textContent = error instanceof Error ? error.message : String(error);
+    currentProof = null;
+    setLinkRecordVisible(false);
   }
 }
 
@@ -371,5 +398,5 @@ copyProof.addEventListener("click", async () => {
 const linkToken = window.location.pathname.match(/^\/verify\/([^/]+)$/)?.[1];
 if (linkToken) void loadVerificationLink(linkToken);
 if (new URLSearchParams(window.location.search).get("sample") === "1") {
-  void loadSample();
+  loadSampleSafely();
 }

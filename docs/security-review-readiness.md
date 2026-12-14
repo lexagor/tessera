@@ -14,7 +14,7 @@ produces for each.
 | What credential did it get? | Was the credential scoped and short-lived? | `credential.issuer`, `credentialType`, `thumbprint`, `scopes`, `ttlSeconds`, `singleUse` |
 | What happened? | Did the action succeed, fail, or time out? | `outcome.status`, `resultHash`, `errorClass`, `externalRef`, `completedAt` |
 | Can I verify it later? | Can a third party check the record without trusting the vendor? | `attestation.signerKeyId`, signature, chain link, open verifier |
-| How long is it retained? | Does it meet records-retention rules? | Evidence pack + retention policy; SEC 17a-4 WORM export |
+| How long is it retained? | Does it meet records-retention rules? | Evidence pack + retention policy; signed, hash-linked export |
 
 ## Tabletop review checklist
 
@@ -34,10 +34,15 @@ produces for each.
 | ISO 42001 | AI system operation and monitoring | Action records, human authority binding |
 | EU AI Act Art. 12 | Record-keeping for high-risk systems | Tamper-evident action log, retention |
 | EU AI Act Art. 26 | Deployer obligations, human oversight | Principal authority, approval records |
+| NIST AI RMF | AI risk governance, monitoring, and evidence | Action records, policy decisions, outcome evidence |
 | FINRA | Supervision of agent actions | Per-action authorization and outcome |
 | SEC 17a-4(f) | WORM retention | Append-only chain + signed export |
 | DORA Art. 17 | ICT incident logging | Structured outcome and error class |
 | NYDFS 500.6 | Audit trail and access controls | Tenant-scoped records, API-key audit |
+
+Generated evidence packs cover SOC 2, ISO 42001, EU AI Act, NIST AI RMF, and DORA. FINRA and
+SEC 17a-4 are reviewer framings rather than built-in evidence-pack frameworks; records-retention
+and WORM storage requirements depend on the deployment and should be reviewed with counsel.
 
 ## What is not claimed
 

@@ -6,22 +6,23 @@ import { emitWebhook } from "./webhooks.js";
 
 /**
  * Verify the persisted record as soon as it changes, so evidence readiness, analytics and
- * alerting do not depend on someone opening the action detail page. Verification is
- * best-effort: a broker outage leaves `verified` untouched and never fails the write.
+ * alerting do not depend on someone opening the action detail page. This runs after the write
+ * response no longer waits on it and is best-effort: a broker outage leaves `verified`
+ * untouched and never fails the write.
  */
 async function verifyPersistedAction(
   actionId: string,
   environmentId: string,
 ): Promise<void> {
-  const rows = await db()`
-    SELECT payload FROM actions
-     WHERE action_id = ${actionId} AND environment_id = ${environmentId}
-  `;
-  const payload = rows[0]?.payload as
-    | { authorization?: Parameters<typeof broker.verifyRecord>[0]; outcome?: Parameters<typeof broker.verifyRecord>[1] }
-    | undefined;
-  if (!payload?.authorization) return;
   try {
+    const rows = await db()`
+      SELECT payload FROM actions
+       WHERE action_id = ${actionId} AND environment_id = ${environmentId}
+    `;
+    const payload = rows[0]?.payload as
+      | { authorization?: Parameters<typeof broker.verifyRecord>[0]; outcome?: Parameters<typeof broker.verifyRecord>[1] }
+      | undefined;
+    if (!payload?.authorization) return;
     const verification = await broker.verifyRecord(
       payload.authorization,
       payload.outcome ?? null,
@@ -120,7 +121,8 @@ export async function persistAction(
       allowed = usage_daily.allowed + EXCLUDED.allowed,
       denied = usage_daily.denied + EXCLUDED.denied
   `;
-  await verifyPersistedAction(actionId, environment.id);
+  // Off the response path: a slow broker verification must not stall an authorized action.
+  void verifyPersistedAction(actionId, environment.id);
 }
 
 export async function persistOutcome(
@@ -153,7 +155,7 @@ export async function persistOutcome(
       outcomeReceiptId: String(response.receiptId ?? ""),
       completedAt: outcome.completedAt ?? new Date().toISOString(),
     });
-    await verifyPersistedAction(
+    void verifyPersistedAction(
       updated[0].action_id as string,
       environment.id,
     );

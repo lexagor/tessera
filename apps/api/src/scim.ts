@@ -1,6 +1,6 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 
-import { db, withAdminContext, withOrgContext } from "./db.js";
+import { db, withAdminContext, withOrgContext, withOrgWriteLock } from "./db.js";
 import { randomToken, sha256, uuid } from "./crypto.js";
 import { env } from "./env.js";
 import { planFor } from "./plans.js";
@@ -229,37 +229,54 @@ scimRoutes.post("/Users", async (c) => {
   const role = roleFromBody(body);
   const name = typeof body.name?.formatted === "string" ? body.name.formatted.slice(0, 200) : null;
 
-  const existing = await db()`
-    SELECT id FROM users WHERE lower(email) = ${email} LIMIT 1
-  `;
-  const userId = (existing[0]?.id as string | undefined) ?? uuid();
-  const membership = await db()`
-    SELECT 1 FROM memberships WHERE org_id = ${orgId} AND user_id = ${userId} LIMIT 1
-  `;
-  if (membership[0]) return scimError(c, 409, "User is already a member of this workspace");
-  if (await seatLimitReached(orgId, [userId])) {
-    return scimError(c, 403, "The workspace seat limit for this plan has been reached");
-  }
-
-  if (!existing[0]) {
-    await db()`
-      INSERT INTO users (id, email, name)
-      VALUES (${userId}, ${email}, ${name})
-    `;
-  } else if (name) {
-    await db()`UPDATE users SET name = coalesce(name, ${name}) WHERE id = ${userId}`;
-  }
-  await db()`
-    INSERT INTO memberships (org_id, user_id, role)
-    VALUES (${orgId}, ${userId}, ${role})
-  `;
-  const rows = await db()`
-    SELECT u.id AS user_id, u.email, u.name, m.role, m.created_at
-      FROM memberships m JOIN users u ON u.id = m.user_id
-     WHERE m.org_id = ${orgId} AND m.user_id = ${userId}
-  `;
-  c.header("location", `/scim/v2/Users/${userId}`);
-  return c.json(userResource(rows[0] as Record<string, any>, orgId), 201);
+  const outcome = await withOrgWriteLock(
+    orgId,
+    async (): Promise<
+      | { ok: true; userId: string; row: Record<string, any> }
+      | { ok: false; status: number; detail: string }
+    > => {
+      const existing = await db()`
+        SELECT id FROM users WHERE lower(email) = ${email} LIMIT 1
+      `;
+      const userId = (existing[0]?.id as string | undefined) ?? uuid();
+      const membership = await db()`
+        SELECT 1 FROM memberships WHERE org_id = ${orgId} AND user_id = ${userId} LIMIT 1
+      `;
+      if (membership[0]) {
+        return { ok: false, status: 409, detail: "User is already a member of this workspace" };
+      }
+      if (await seatLimitReached(orgId, [userId])) {
+        return {
+          ok: false,
+          status: 403,
+          detail: "The workspace seat limit for this plan has been reached",
+        };
+      }
+      if (!existing[0]) {
+        await db()`
+          INSERT INTO users (id, email, name)
+          VALUES (${userId}, ${email}, ${name})
+        `;
+      } else if (name) {
+        await db()`UPDATE users SET name = coalesce(name, ${name}) WHERE id = ${userId}`;
+      }
+      await db()`
+        INSERT INTO memberships (org_id, user_id, role)
+        VALUES (${orgId}, ${userId}, ${role})
+      `;
+      const rows = await db()`
+        SELECT u.id AS user_id, u.email, u.name, m.role, m.created_at
+          FROM memberships m JOIN users u ON u.id = m.user_id
+         WHERE m.org_id = ${orgId} AND m.user_id = ${userId}
+      `;
+      const row = rows[0] as Record<string, any> | undefined;
+      if (!row) return { ok: false, status: 500, detail: "Provisioned user could not be read" };
+      return { ok: true, userId, row };
+    },
+  );
+  if (!outcome.ok) return scimError(c, outcome.status, outcome.detail);
+  c.header("location", `/scim/v2/Users/${outcome.userId}`);
+  return c.json(userResource(outcome.row, orgId), 201);
 });
 
 scimRoutes.patch("/Users/:id", async (c) => {
@@ -367,8 +384,11 @@ function groupResource(row: Record<string, any>, users: Map<string, string>) {
   };
 }
 
-async function applyGroupMembership(orgId: string, ids: string[], role: ScimRole): Promise<void> {
-  if (ids.length === 0) return;
+async function applyGroupMembershipUnlocked(
+  orgId: string,
+  ids: string[],
+  role: ScimRole,
+): Promise<void> {
   for (const id of ids) {
     const existing = await db()`
       SELECT role FROM memberships WHERE org_id = ${orgId} AND user_id = ${id} LIMIT 1
@@ -387,6 +407,19 @@ async function applyGroupMembership(orgId: string, ids: string[], role: ScimRole
       }
     }
   }
+}
+
+async function applyGroupMembership(
+  orgId: string,
+  ids: string[],
+  role: ScimRole,
+): Promise<boolean> {
+  if (ids.length === 0) return true;
+  return withOrgWriteLock(orgId, async () => {
+    if (await seatLimitReached(orgId, ids)) return false;
+    await applyGroupMembershipUnlocked(orgId, ids, role);
+    return true;
+  });
 }
 
 async function groupRow(orgId: string, id: string): Promise<Record<string, any> | undefined> {
@@ -427,14 +460,18 @@ scimRoutes.post("/Groups", async (c) => {
   const role = groupRole(body);
   const id = uuid();
   const memberIds = groupMemberIds(body);
-  if (await seatLimitReached(orgId, memberIds)) {
+  const created = await withOrgWriteLock(orgId, async () => {
+    if (await seatLimitReached(orgId, memberIds)) return false;
+    await db()`
+      INSERT INTO scim_groups (id, org_id, display_name, role, members)
+      VALUES (${id}, ${orgId}, ${displayName}, ${role}, ${db().json(memberIds as never)})
+    `;
+    await applyGroupMembershipUnlocked(orgId, memberIds, role);
+    return true;
+  });
+  if (!created) {
     return scimError(c, 403, "The workspace seat limit for this plan has been reached");
   }
-  await db()`
-    INSERT INTO scim_groups (id, org_id, display_name, role, members)
-    VALUES (${id}, ${orgId}, ${displayName}, ${role}, ${db().json(memberIds as never)})
-  `;
-  await applyGroupMembership(orgId, memberIds, role);
   const row = await groupRow(orgId, id);
   c.header("location", `/scim/v2/Groups/${id}`);
   return c.json(groupResource(row as Record<string, any>, await orgUsers(orgId)), 201);
@@ -470,10 +507,9 @@ scimRoutes.patch("/Groups/:id", async (c) => {
         : [];
       if (op === "add" || op === "replace") {
         members = op === "replace" ? Array.from(new Set(incoming)) : Array.from(new Set([...members, ...incoming]));
-        if (await seatLimitReached(orgId, incoming)) {
+        if (!(await applyGroupMembership(orgId, incoming, role))) {
           return scimError(c, 403, "The workspace seat limit for this plan has been reached");
         }
-        await applyGroupMembership(orgId, incoming, role);
       } else if (op === "remove") {
         members = members.filter((member) => !incoming.includes(member));
       }
@@ -484,7 +520,9 @@ scimRoutes.patch("/Groups/:id", async (c) => {
        SET display_name = ${displayName}, role = ${role}, members = ${db().json(members as never)}, updated_at = now()
      WHERE org_id = ${orgId} AND id = ${id}
   `;
-  await applyGroupMembership(orgId, members, role);
+  if (!(await applyGroupMembership(orgId, members, role))) {
+    return scimError(c, 403, "The workspace seat limit for this plan has been reached");
+  }
   return c.json(groupResource((await groupRow(orgId, id)) as Record<string, any>, await orgUsers(orgId)));
 });
 

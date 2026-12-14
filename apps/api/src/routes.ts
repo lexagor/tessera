@@ -68,15 +68,18 @@ import { getBillingState, getStripe, priceForPlan, setStripeCustomer } from "./b
 
 export const routes = new Hono<AppEnv>();
 
+const agentWritePath = /^\/v1\/(?:authorize|record|proxy)$/;
 const writeRateLimit = rateLimit({
   name: "write",
   limit: env.RATE_LIMIT_WRITE_PER_MINUTE,
   key: (c) => {
-    // Prefer the agent credential when present: agent hot-path routes authenticate only by
-    // API key, so keying them by a (possibly attacker-supplied) session cookie would let a
-    // client rotate a fake cookie for a fresh bucket on every request.
+    // Agent hot-path routes authenticate only by API key, so ignore any session cookie there.
+    // Everything else is session-authenticated; ignore caller-supplied agent headers there so
+    // a logged-in caller cannot rotate a fake header for a fresh bucket.
     const apiKey = c.req.header("x-api-key") || c.req.header("authorization");
-    if (apiKey) return `agent:${sha256(apiKey)}`;
+    if (agentWritePath.test(c.req.path)) {
+      return apiKey ? `agent:${sha256(apiKey)}` : `ip:${clientIp(c)}`;
+    }
     const session = getCookie(c, sessionCookieName());
     if (session) return `session:${sha256(session)}`;
     return `ip:${clientIp(c)}`;

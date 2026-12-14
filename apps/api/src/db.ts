@@ -102,6 +102,23 @@ export async function withOrgContext<T>(orgId: string, fn: () => Promise<T>): Pr
   }) as unknown as Promise<T>;
 }
 
+/**
+ * Serialize a short read-check-write section for one organization (for example seat-count
+ * checks followed by membership insertion). Takes a transaction-scoped advisory lock, reusing
+ * the current request transaction when one exists.
+ */
+export async function withOrgWriteLock<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
+  const existing = transactionScope.getStore();
+  if (existing) {
+    await existing`SELECT pg_advisory_xact_lock(hashtext(${orgId})::bigint)`;
+    return fn();
+  }
+  return db().begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${orgId})::bigint)`;
+    return transactionScope.run(tx as unknown as Sql, fn);
+  }) as unknown as Promise<T>;
+}
+
 /** Run an explicitly privileged operation (identity bootstrap, cleanup, webhook worker). */
 export async function withAdminContext<T>(fn: () => Promise<T>): Promise<T> {
   if (!controlPlaneRlsEnabled || transactionScope.getStore()) return fn();

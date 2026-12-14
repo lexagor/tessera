@@ -108,9 +108,11 @@ function rewriteLinks(html, sourceFile) {
     }
 
     const relativeToRoot = relative(ROOT, target).split("\\").join("/");
+    // Do not require the target to exist in the build context: the site image copies only
+    // apps/site and docs, while docs link to repo-root files such as SECURITY.md and
+    // .github/dependabot.yml. Those links should still resolve to GitHub.
     if (
       !relativeToRoot.startsWith("..") &&
-      existsSync(target) &&
       !relativeToRoot.endsWith(".html")
     ) {
       return `href="${githubBlobUrl(relativeToRoot)}${hash}"`;

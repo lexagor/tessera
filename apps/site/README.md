@@ -13,8 +13,10 @@ Output:
 - `dist/index.html` — main marketing page
 - `dist/landing.css` — main-page styles
 - `dist/docs/*.html` — generated documentation
+- `dist/docs-search.json` — docs search index (title + body text, built from the markdown)
 - `dist/styles.css` — docs styles
 - `dist/sitemap.xml`, `dist/robots.txt`, `dist/favicon.svg`, `dist/og.png`
+- `dist/llms.txt` — curated agent index from `public/llms.txt`
 
 ## Local preview
 
@@ -42,6 +44,10 @@ pnpm build
 - `src/icon.html` — source for the 180×180 apple-touch icon
 - `public/` — favicon, manifest, generated PNG assets
 - `build.mjs` — renders docs, replaces CTA placeholders, copies assets, and writes sitemap/robots
+
+After building, run `node ../../scripts/check-site-links.mjs` to verify every local
+`href`/`src` in the generated HTML resolves. CI runs this plus the CSP hash and proof
+manifest checks.
 
 ## Main-page rules
 

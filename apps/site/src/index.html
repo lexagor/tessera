@@ -110,7 +110,7 @@
             <p class="hero-note">6-week design partner pilot · sandbox credentials · one action to start</p>
           </div>
 
-          <div class="hero-proof" aria-label="Example action record">
+          <div class="hero-proof" role="group" aria-label="Example action record">
             <div class="proof-card">
               <div class="proof-top">
                 <div class="proof-dots" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -142,12 +142,12 @@
         <div class="wrap">
           <p class="compat-label">Works with the systems agents already touch</p>
           <div class="compat-grid">
-            <span><strong>Stripe</strong><small>broker-held grant</small></span>
-            <span><strong>AWS STS</strong><small>scoped session</small></span>
-            <span><strong>GitHub</strong><small>installation token</small></span>
-            <span><strong>Slack</strong><small>scoped bot token</small></span>
-            <span><strong>OpenAI</strong><small>per-action authorization</small></span>
-            <span><strong>Anthropic</strong><small>per-action authorization</small></span>
+            <span><strong>Stripe</strong><small>GA · broker-held grant</small></span>
+            <span><strong>AWS STS</strong><small>GA · scoped session</small></span>
+            <span><strong>GitHub</strong><small>GA · installation token</small></span>
+            <span><strong>Slack</strong><small>preview · scoped bot token</small></span>
+            <span><strong>OpenAI</strong><small>preview · per-action authorization</small></span>
+            <span><strong>Anthropic</strong><small>preview · per-action authorization</small></span>
             <span><strong>LangChain</strong><small>SDK wrapper</small></span>
             <span><strong>MCP</strong><small>adapter</small></span>
           </div>
@@ -241,7 +241,7 @@ if (call.decision === "allow") {
             <h2>A receipt, not another log line.</h2>
             <p>A signed record binds the authorization decision and the outcome into one artifact. Change one signed field and verification fails.</p>
           </div>
-          <div class="trust-chain" aria-label="Receipt trust chain">
+          <div class="trust-chain" role="group" aria-label="Receipt trust chain">
             <span>Human</span><i>→</i><span>Intent</span><i>→</i><span>Policy</span><i>→</i><span>Agent</span><i>→</i><span>Tool</span><i>→</i><span>Credential</span><i>→</i><span>Outcome</span><i>→</i><span>Signature</span>
           </div>
           <div class="level-grid">

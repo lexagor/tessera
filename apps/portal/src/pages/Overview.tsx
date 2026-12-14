@@ -31,18 +31,16 @@ interface EvidencePack {
   created_at: string;
 }
 
+interface Integrity {
+  chains?: { agents?: number; receipts?: number; driftedAgents?: number; drift?: unknown[] };
+  keyEvents?: { verified?: boolean };
+}
+
 function greeting(): string {
   const hour = new Date().getHours();
   if (hour < 12) return "Good morning";
   if (hour < 18) return "Good afternoon";
   return "Good evening";
-}
-
-function agentSpark(agent: AgentSummary): number[] {
-  const seed = [...agent.agent_id].reduce((total, char) => total + char.charCodeAt(0), 0);
-  return Array.from({ length: 7 }, (_, index) =>
-    Math.max(1, (seed * (index + 2) + agent.actions * (index + 1)) % Math.max(4, agent.actions + 3)),
-  );
 }
 
 function emptyDays(days: number): string[] {
@@ -88,6 +86,11 @@ export function OverviewPage() {
     queryKey: ["evidence-packs", environmentId],
     queryFn: () =>
       api<{ items: EvidencePack[] }>(`/v1/evidence-packs${environmentQuery(environmentId)}`),
+    enabled: Boolean(environmentId),
+  });
+  const integrity = useQuery({
+    queryKey: ["integrity", environmentId],
+    queryFn: () => api<Integrity>(`/v1/integrity${environmentQuery(environmentId)}`),
     enabled: Boolean(environmentId),
   });
 
@@ -146,7 +149,12 @@ export function OverviewPage() {
   const deniedCount = items.filter((item) => item.decision === "deny").length;
   const failedCount = items.filter((item) => item.outcomeStatus === "failure").length;
   const verifiedCount = items.filter((item) => item.verified === true).length;
-  const completedCount = items.filter((item) => item.outcomeStatus !== null).length;
+  const completedCount = items.filter(
+    (item) =>
+      item.outcomeStatus === "success" ||
+      item.outcomeStatus === "failure" ||
+      item.outcomeStatus === "timeout",
+  ).length;
   const attention = items
     .filter((item) => item.decision === "deny" || item.outcomeStatus === "failure")
     .slice(0, 4);
@@ -158,6 +166,10 @@ export function OverviewPage() {
       : "/verify/";
   const dashboardLoading = Boolean(environmentId) && (actions.isLoading || agents.isLoading || usage.isLoading);
   const dashboardError = actions.isError || agents.isError || usage.isError;
+  const chainHealthy = integrity.data
+    ? (integrity.data.chains?.driftedAgents ?? 0) === 0 &&
+      integrity.data.keyEvents?.verified !== false
+    : null;
 
   return (
     <>
@@ -289,9 +301,9 @@ export function OverviewPage() {
             </Card>
             <Card>
               <Stat
-                label="Needs review"
+                label="Failed outcomes"
                 value={failedCount}
-                note="Failed or unverified outcomes"
+                note="Provider calls that failed"
                 tone={failedCount > 0 ? "warning" : "ok"}
               >
                 <div className="tf-stat-spark"><Sparkline values={failedTrend} /></div>
@@ -366,8 +378,16 @@ export function OverviewPage() {
                 <a className="tf-btn ghost" href={verifyUrl} target="_blank" rel="noreferrer">Verify</a>
               </div>
               <div className="tf-proof-note">
-                <span className="tf-live-dot" />
-                <span>Signed chain healthy</span>
+                {chainHealthy === true ? <span className="tf-live-dot" /> : null}
+                <span>
+                  {chainHealthy === true
+                    ? "Signed chain healthy"
+                    : chainHealthy === false
+                      ? "Chain integrity needs attention"
+                      : integrity.isLoading
+                        ? "Checking chain…"
+                        : "Chain status unavailable"}
+                </span>
                 <span className="tf-muted">·</span>
                 <span className="tf-muted">{formatDate(items[0]?.createdAt)}</span>
               </div>
@@ -413,7 +433,6 @@ export function OverviewPage() {
                       <strong>{agent.agent_id}</strong>
                       <span className="tf-muted">{agent.actions} actions · {agent.denied} denied</span>
                     </span>
-                    <span className="tf-agent-spark"><Sparkline values={agentSpark(agent)} width={68} height={26} /></span>
                     <span className="tf-muted">{relativeTime(agent.last_seen)}</span>
                   </Link>
                 ))}

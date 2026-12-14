@@ -9,6 +9,23 @@
       content="Verify a signed Tessera action record, authorization/outcome pair, or receipt chain entirely in your browser."
     />
     <meta name="theme-color" content="#fafafa" />
+    <link rel="canonical" href="https://verify.thetessera.xyz/verify/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Tessera" />
+    <meta property="og:title" content="Tessera — Verify an action record" />
+    <meta
+      property="og:description"
+      content="Verify a signed Tessera action record, authorization/outcome pair, or receipt chain entirely in your browser."
+    />
+    <meta property="og:url" content="https://verify.thetessera.xyz/verify/" />
+    <meta property="og:image" content="https://thetessera.xyz/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Tessera — Verify an action record" />
+    <meta
+      name="twitter:description"
+      content="Verify a signed Tessera action record, authorization/outcome pair, or receipt chain entirely in your browser."
+    />
+    <meta name="twitter:image" content="https://thetessera.xyz/og.png" />
     <link rel="icon" href="/verify/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
@@ -151,6 +168,7 @@
           </section>
 
           <section id="result" class="panel result" hidden aria-live="polite">
+            <h2 class="sr-only">Verification result</h2>
             <div id="verdict" class="verdict"></div>
             <pre id="details"></pre>
           </section>

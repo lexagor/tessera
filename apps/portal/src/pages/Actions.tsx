@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 
@@ -18,7 +18,7 @@ import {
 } from "@tessera/ui";
 import { RiskBadge } from "../components/Charts";
 import { TimeRangePicker } from "../components/TimeRange";
-import { riskForTool, riskRank } from "../lib/risk";
+import { riskForTool } from "../lib/risk";
 import { isTimeRange, rangeWindow, type TimeRange } from "../lib/time";
 
 type View = "all" | "attention" | "blocked" | "high" | "unverified";
@@ -75,6 +75,10 @@ export function ActionsPage() {
 
   useEffect(() => {
     setSaved(loadSavedViews(environmentId));
+    // A cursor belongs to the previous environment's result set; carrying it over would
+    // append the new environment's rows to old-env pages.
+    setCursor(null);
+    setPages([]);
   }, [environmentId]);
 
   const query = useQuery({
@@ -90,6 +94,7 @@ export function ActionsPage() {
       if (tool) params.set("tool", tool);
       if (decision) params.set("decision", decision);
       if (outcome) params.set("outcome", outcome);
+      if (view !== "all") params.set("view", view);
       if (cursor) params.set("cursor", cursor);
       const result = await api<{ items: ActionSummary[]; nextCursor: string | null }>(
         `/v1/actions?${params.toString()}`,
@@ -115,21 +120,7 @@ export function ActionsPage() {
   }
 
   const loaded = query.isFetching && !cursor ? [] : pages;
-  const rows = useMemo(() => {
-    return loaded.filter((action) => {
-      if (view === "attention") {
-        return action.decision === "deny" || action.outcomeStatus === "failure";
-      }
-      if (view === "blocked") return action.decision === "deny";
-      if (view === "high") {
-        return riskRank(riskForTool(action.tool, action.decision).level) >= 2;
-      }
-      if (view === "unverified") {
-        return Boolean(action.outcomeStatus) && action.verified !== true;
-      }
-      return true;
-    });
-  }, [loaded, view]);
+  const rows = loaded;
 
   const blocked = loaded.filter((action) => action.decision === "deny").length;
   const failed = loaded.filter((action) => action.outcomeStatus === "failure").length;

@@ -80,6 +80,37 @@ function constraintText(constraint: Constraint): string {
   }
 }
 
+function parsePolicyDraft(draft: string): Policy | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(draft);
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const policy = value as Record<string, unknown>;
+  if (
+    typeof policy.id !== "string" ||
+    typeof policy.name !== "string" ||
+    typeof policy.version !== "number" ||
+    !Number.isFinite(policy.version) ||
+    !Array.isArray(policy.grants)
+  ) {
+    return null;
+  }
+  if (
+    policy.grants.some(
+      (grant) =>
+        !grant ||
+        typeof grant !== "object" ||
+        typeof (grant as Record<string, unknown>).resource !== "string",
+    )
+  ) {
+    return null;
+  }
+  return policy as unknown as Policy;
+}
+
 export function PoliciesPage() {
   const { environmentId } = useWorkspace();
   const queryClient = useQueryClient();
@@ -104,6 +135,16 @@ export function PoliciesPage() {
     enabled: Boolean(environmentId),
   });
 
+  // Switching environments must not leave the previous environment's policy selected:
+  // saving it would write that policy into the newly selected environment.
+  useEffect(() => {
+    setSelected(null);
+    setDraft(JSON.stringify(NEW_POLICY, null, 2));
+    setNotes([]);
+    setError(null);
+    setShowAdvanced(false);
+  }, [environmentId]);
+
   useEffect(() => {
     const wanted = searchParams.get("policy");
     if (wanted) {
@@ -114,7 +155,8 @@ export function PoliciesPage() {
         setNotes([]);
         setSearchParams({}, { replace: true });
       }
-      return;
+      if (found) return;
+      if (policies.data) setSearchParams({}, { replace: true });
     }
     if (selected) return;
     const first = policies.data?.items[0];
@@ -124,13 +166,7 @@ export function PoliciesPage() {
     }
   }, [policies.data, searchParams, selected, setSearchParams]);
 
-  const parsed = useMemo<Policy | null>(() => {
-    try {
-      return JSON.parse(draft) as Policy;
-    } catch {
-      return null;
-    }
-  }, [draft]);
+  const parsed = useMemo<Policy | null>(() => parsePolicyDraft(draft), [draft]);
 
   const save = useMutation({
     mutationFn: async (body: string) => {

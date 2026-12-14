@@ -72,10 +72,13 @@ const writeRateLimit = rateLimit({
   name: "write",
   limit: env.RATE_LIMIT_WRITE_PER_MINUTE,
   key: (c) => {
-    const session = getCookie(c, sessionCookieName());
-    if (session) return `session:${sha256(session)}`;
+    // Prefer the agent credential when present: agent hot-path routes authenticate only by
+    // API key, so keying them by a (possibly attacker-supplied) session cookie would let a
+    // client rotate a fake cookie for a fresh bucket on every request.
     const apiKey = c.req.header("x-api-key") || c.req.header("authorization");
     if (apiKey) return `agent:${sha256(apiKey)}`;
+    const session = getCookie(c, sessionCookieName());
+    if (session) return `session:${sha256(session)}`;
     return `ip:${clientIp(c)}`;
   },
 });
@@ -101,10 +104,13 @@ function session(c: any): SessionContext {
   return c.get("session");
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 async function getEnvironment(
   orgId: string,
   id: string,
 ): Promise<(Environment & { broker_key_enc: string | null; broker_key_id: string | null }) | null> {
+  if (!UUID_RE.test(id)) return null;
   const rows = await db()`
     SELECT id, org_id, name, slug, broker_tenant, broker_key_enc, broker_key_id
       FROM environments WHERE id = ${id} AND org_id = ${orgId}
@@ -173,6 +179,7 @@ routes.get("/v1/public/verify/:token", async (c) => {
   } catch {
     verification = { valid: false, errors: ["verification service unavailable"] };
   }
+  c.header("x-robots-tag", "noindex");
   return c.json({
     expiresAt: link.expires_at,
     domain,
@@ -572,7 +579,8 @@ routes.post("/v1/invites", requireRole("owner", "admin"), async (c) => {
   const seats = await db()`
     SELECT (
       (SELECT count(*) FROM memberships WHERE org_id = ${s.org.id}) +
-      (SELECT count(*) FROM invites WHERE org_id = ${s.org.id} AND accepted_at IS NULL)
+      (SELECT count(*) FROM invites
+        WHERE org_id = ${s.org.id} AND accepted_at IS NULL AND expires_at > now())
     )::int AS total
   `;
   if (Number(seats[0]?.total ?? 0) >= plan.members) {
@@ -588,6 +596,16 @@ routes.post("/v1/invites", requireRole("owner", "admin"), async (c) => {
      WHERE m.org_id = ${s.org.id} AND lower(u.email) = ${email}
   `;
   if (existing.length > 0) return fail(c, 409, "conflict", "That email is already a member");
+  const pendingInvite = await db()`
+    SELECT 1 FROM invites
+     WHERE org_id = ${s.org.id}
+       AND lower(email) = ${email}
+       AND accepted_at IS NULL
+       AND expires_at > now()
+  `;
+  if (pendingInvite.length > 0) {
+    return fail(c, 409, "conflict", "That email already has a pending invite");
+  }
   const token = randomToken(32);
   const id = uuid();
   const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
@@ -1129,13 +1147,22 @@ routes.post("/v1/proxy", async (c) => {
 
 routes.get("/v1/actions", async (c) => {
   const s = session(c);
-  const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 50), 1), 100);
+  const rawLimit = c.req.query("limit");
+  const parsedLimit = rawLimit === undefined ? 50 : Number(rawLimit);
+  if (!Number.isFinite(parsedLimit)) {
+    return fail(c, 400, "invalid_request", "limit must be a number");
+  }
+  const limit = Math.min(Math.max(Math.trunc(parsedLimit), 1), 100);
   const environmentId = c.req.query("environmentId");
   const agentId = c.req.query("agentId");
   const tool = c.req.query("tool");
   const decision = c.req.query("decision");
   const outcome = c.req.query("outcome");
+  const view = c.req.query("view");
   const cursor = c.req.query("cursor");
+  if (view && !["attention", "blocked", "high", "unverified"].includes(view)) {
+    return fail(c, 400, "invalid_request", "Invalid action view");
+  }
   let since: string | null = null;
   let until: string | null = null;
   try {
@@ -1155,12 +1182,33 @@ routes.get("/v1/actions", async (c) => {
   if (tool) query = db()`${query} AND tool = ${tool}`;
   if (decision) query = db()`${query} AND decision = ${decision}`;
   if (outcome) query = db()`${query} AND outcome_status = ${outcome}`;
+  if (view === "attention") {
+    query = db()`${query} AND (decision = 'deny' OR outcome_status = 'failure')`;
+  } else if (view === "blocked") {
+    query = db()`${query} AND decision = 'deny'`;
+  } else if (view === "unverified") {
+    query = db()`${query} AND outcome_status IN ('success', 'failure', 'timeout') AND verified IS NOT TRUE`;
+  } else if (view === "high") {
+    // Mirrors the portal's risk heuristic so the view is server-side and paginates correctly.
+    query = db()`${query} AND (
+      decision = 'deny'
+      OR lower(tool) LIKE '%refund%'
+      OR lower(tool) LIKE '%payment%'
+      OR lower(tool) LIKE '%charge%'
+      OR lower(tool) LIKE '%delete%'
+      OR lower(tool) LIKE '%send%'
+      OR lower(tool) LIKE '%write%'
+    )`;
+  }
   if (since) query = db()`${query} AND created_at >= ${since}`;
   if (until) query = db()`${query} AND created_at <= ${until}`;
   if (cursor) {
     try {
       const [createdAt, actionId] = Buffer.from(cursor, "base64url").toString("utf8").split("|");
       if (!createdAt || !actionId) return fail(c, 400, "invalid_cursor", "Invalid cursor");
+      if (Number.isNaN(Date.parse(createdAt))) {
+        return fail(c, 400, "invalid_cursor", "Invalid cursor");
+      }
       query = db()`${query} AND (created_at, action_id) < (${createdAt}::timestamptz, ${actionId})`;
     } catch {
       return fail(c, 400, "invalid_cursor", "Invalid cursor");
@@ -1197,6 +1245,13 @@ routes.get("/v1/actions/:actionId", async (c) => {
           UPDATE actions
              SET verified = true,
                  verified_at = COALESCE(verified_at, now())
+           WHERE action_id = ${action.action_id as string}
+        `;
+      } else if (!verification.errors.includes("verification service unavailable")) {
+        await db()`
+          UPDATE actions
+             SET verified = false,
+                 verified_at = NULL
            WHERE action_id = ${action.action_id as string}
         `;
       }
@@ -1278,6 +1333,26 @@ routes.get("/v1/agents", async (c) => {
   return c.json({ items: rows });
 });
 
+routes.get("/v1/integrity", async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) {
+    return c.json({
+      chains: { agents: 0, receipts: 0, unanchoredAgents: 0, driftedAgents: 0, drift: [] },
+      anchors: { count: 0, pending: 0, latest: null },
+      keyEvents: { count: 0, verified: true, chainValid: true, signaturesValid: true },
+    });
+  }
+  try {
+    return c.json(await broker.integrity(environment));
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+    }
+    throw error;
+  }
+});
+
 routes.get("/v1/usage", async (c) => {
   const s = session(c);
   const environment = await currentEnvironment(c, s);
@@ -1291,7 +1366,10 @@ routes.get("/v1/usage", async (c) => {
      WHERE org_id = ${s.org.id} AND environment_id = ${environment.id}
      ORDER BY day DESC LIMIT 31
   `;
-  const total = rows.reduce((sum, row) => sum + Number(row.actions), 0);
+  // Plan limits are enforced org-wide against the current calendar month
+  // (`monthlyActionCount`). Report the same basis here so the usage card and the
+  // authorize check cannot disagree when there are multiple environments.
+  const total = await monthlyActionCount(s.org.id);
   const plan = planFor(s.org.plan);
   const limit = plan.actionsPerMonth;
   return c.json({

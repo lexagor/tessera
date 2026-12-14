@@ -66,7 +66,7 @@ export async function buildNotifications(
       FROM actions
      WHERE org_id = ${orgId}
        AND environment_id = ${environment.id}
-       AND outcome_status IS NOT NULL
+       AND outcome_status IN ('success', 'failure', 'timeout')
        AND verified IS NOT TRUE
        AND created_at >= now() - interval '7 days'
   `;

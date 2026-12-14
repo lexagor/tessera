@@ -154,8 +154,8 @@ export function buildTrustView(input: {
       id: "signature",
       label: "Signature",
       title: valid ? "Signature valid" : "Signature invalid",
-      detail: input.signer || input.verification?.recovered || attestation.signerKeyId || "Signer unavailable",
-      hash: attestation.signerKeyId,
+      detail: describeSignature(input.verification?.recovered, input.signer, attestation.signerKeyId),
+      hash: input.verification?.recovered ?? attestation.signerKeyId,
       state: valid ? "valid" : "invalid",
     },
   ];
@@ -165,7 +165,14 @@ export function buildTrustView(input: {
       label: "Chain",
       title: `${input.chainLength} linked record${input.chainLength === 1 ? "" : "s"}`,
       detail: "Each record binds the previous payload hash.",
-      state: input.chainLength > 0 ? "valid" : "missing",
+      state:
+        input.chainLength === 0
+          ? "missing"
+          : input.verification
+            ? valid
+              ? "valid"
+              : "invalid"
+            : "warning",
     });
   }
   function describeSource(ref: Record<string, any>): string {
@@ -182,12 +189,25 @@ export function buildTrustView(input: {
         return String(ref.source ?? "No provenance");
     }
   }
+  function describeSignature(
+    recovered: string | undefined,
+    expected: string | null | undefined,
+    claimed: unknown,
+  ): string {
+    if (recovered) {
+      if (expected && expected.toLowerCase() !== recovered.toLowerCase()) {
+        return `Recovered ${recovered} · expected ${expected}`;
+      }
+      return `Recovered ${recovered}`;
+    }
+    return expected || (typeof claimed === "string" && claimed ? claimed : "Signer unavailable");
+  }
 
   const decision = String(authorization.authorization?.decision ?? "unknown");
   const outcomeStatus = String(outcomeRef.status ?? "not recorded");
   const brokerObserved = outcomeRef.source === "broker_observed";
   const providerAttested = outcomeRef.source === "provider_attested";
-  const brokerHeld = credential.credentialType === "broker_grant" || Boolean(credential.thumbprint);
+  const brokerHeld = credential.credentialType === "broker_grant";
   const enforcement: EnforcementView = decision === "deny"
     ? {
         level: "Policy denial",

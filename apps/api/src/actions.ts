@@ -1,7 +1,50 @@
 import { uuid } from "./crypto.js";
+import * as broker from "./broker.js";
 import { db } from "./db.js";
 import type { Environment } from "./types.js";
 import { emitWebhook } from "./webhooks.js";
+
+/**
+ * Verify the persisted record as soon as it changes, so evidence readiness, analytics and
+ * alerting do not depend on someone opening the action detail page. Verification is
+ * best-effort: a broker outage leaves `verified` untouched and never fails the write.
+ */
+async function verifyPersistedAction(
+  actionId: string,
+  environmentId: string,
+): Promise<void> {
+  const rows = await db()`
+    SELECT payload FROM actions
+     WHERE action_id = ${actionId} AND environment_id = ${environmentId}
+  `;
+  const payload = rows[0]?.payload as
+    | { authorization?: Parameters<typeof broker.verifyRecord>[0]; outcome?: Parameters<typeof broker.verifyRecord>[1] }
+    | undefined;
+  if (!payload?.authorization) return;
+  try {
+    const verification = await broker.verifyRecord(
+      payload.authorization,
+      payload.outcome ?? null,
+    );
+    if (verification.valid) {
+      await db()`
+        UPDATE actions
+           SET verified = true,
+               verified_at = COALESCE(verified_at, now())
+         WHERE action_id = ${actionId} AND environment_id = ${environmentId}
+      `;
+    } else {
+      await db()`
+        UPDATE actions
+           SET verified = false,
+               verified_at = NULL
+         WHERE action_id = ${actionId} AND environment_id = ${environmentId}
+      `;
+    }
+  } catch {
+    // Leave the stored verification state as it is; a later check or detail view retries.
+  }
+}
 
 export async function persistAction(
   environment: Environment & { broker_key_enc: string | null },
@@ -77,6 +120,7 @@ export async function persistAction(
       allowed = usage_daily.allowed + EXCLUDED.allowed,
       denied = usage_daily.denied + EXCLUDED.denied
   `;
+  await verifyPersistedAction(actionId, environment.id);
 }
 
 export async function persistOutcome(
@@ -92,6 +136,8 @@ export async function persistOutcome(
        SET outcome_status = ${outcome.status ?? null},
            outcome_receipt_id = ${String(response.receiptId ?? "")},
            completed_at = ${outcome.completedAt ?? null},
+           verified = NULL,
+           verified_at = NULL,
            payload = jsonb_set(payload, '{outcome}', ${db().json(receipt as never)})
      WHERE receipt_id = ${authorizationReceiptId}
        AND environment_id = ${environment.id}
@@ -107,5 +153,9 @@ export async function persistOutcome(
       outcomeReceiptId: String(response.receiptId ?? ""),
       completedAt: outcome.completedAt ?? new Date().toISOString(),
     });
+    await verifyPersistedAction(
+      updated[0].action_id as string,
+      environment.id,
+    );
   }
 }

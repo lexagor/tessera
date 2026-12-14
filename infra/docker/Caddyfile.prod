@@ -8,9 +8,15 @@
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		Cross-Origin-Opener-Policy "same-origin"
 		Cross-Origin-Resource-Policy "same-origin"
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-ySc4My4XqnBBvZysPfYz4+G32uWfB8kG7xxeao2Bu9U='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' mailto:; upgrade-insecure-requests"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-mfuZVBIRGu903f+SqG9hIqqb16pWrJ9npa7TBSxSHOg='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' mailto:; upgrade-insecure-requests"
 		-Server
 	}
+}
+
+www.{$SITE_DOMAIN} {
+	tls {$ACME_EMAIL}
+	import security_headers
+	redir https://{$SITE_DOMAIN}{uri} 308
 }
 
 {$SITE_DOMAIN} {
@@ -21,11 +27,13 @@
 		max_size 10MB
 	}
 
+	@siteAssets path /landing.css /styles.css /doc-search.js /favicon.svg /og.png /apple-touch-icon.png /site.webmanifest
+	header @siteAssets Cache-Control "public, max-age=3600"
+
 	handle /app {
 		redir https://{$APP_DOMAIN}/ 308
 	}
-	handle /app/* {
-		uri strip_prefix /app
+	handle_path /app/* {
 		redir https://{$APP_DOMAIN}{uri} 308
 	}
 	handle /login {
@@ -49,6 +57,11 @@
 	request_body {
 		max_size 10MB
 	}
+
+	@assets path /assets/*
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+	@privatePaths path /verify/* /evidence/share/* /invite/*
+	header @privatePaths X-Robots-Tag "noindex"
 
 	handle /v1/* {
 		reverse_proxy api:8788
@@ -81,6 +94,11 @@
 		max_size 10MB
 	}
 
+	@assets path /verify/assets/*
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+	@verifyToken path_regexp ^/verify/[^/]+$
+	header @verifyToken X-Robots-Tag "noindex"
+
 	handle /v1/* {
 		reverse_proxy api:8788
 	}
@@ -91,6 +109,6 @@
 		reverse_proxy verify:8080
 	}
 	handle {
-		redir /verify/ 302
+		redir * /verify/ 302
 	}
 }

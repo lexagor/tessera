@@ -71,6 +71,16 @@ export function TeamPage() {
     onError: (err) => setError(err instanceof Error ? err.message : String(err)),
   });
 
+  const revokeInvite = useMutation({
+    mutationFn: (id: string) =>
+      api(`/v1/invites/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    onSuccess: async () => {
+      setError(null);
+      await queryClient.invalidateQueries({ queryKey: ["invites"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
+
   const canInvite = me.role === "owner" || me.role === "admin";
 
   return (
@@ -147,15 +157,34 @@ export function TeamPage() {
             <div className="tf-list" style={{ marginTop: 10 }}>
               {invites.data.items
                 .filter((item) => !item.accepted_at)
-                .map((item) => (
-                  <div className="tf-list-row" key={item.id}>
-                    <div>
-                      <div>{item.email}</div>
-                      <div className="tf-muted">{item.role} · expires {formatDate(item.expires_at)}</div>
+                .map((item) => {
+                  const expired = new Date(item.expires_at).getTime() <= Date.now();
+                  return (
+                    <div className="tf-list-row" key={item.id}>
+                      <div>
+                        <div>{item.email}</div>
+                        <div className="tf-muted">
+                          {item.role} · expires {formatDate(item.expires_at)}
+                        </div>
+                      </div>
+                      <div className="tf-actions">
+                        <Badge tone={expired ? "muted" : "warn"}>
+                          {expired ? "expired" : "pending"}
+                        </Badge>
+                        {canInvite ? (
+                          <Button
+                            variant="ghost"
+                            onClick={() => revokeInvite.mutate(item.id)}
+                            disabled={revokeInvite.isPending}
+                            aria-label={`Revoke invite for ${item.email}`}
+                          >
+                            Revoke
+                          </Button>
+                        ) : null}
+                      </div>
                     </div>
-                    <Badge tone="warn">pending</Badge>
-                  </div>
-                ))}
+                  );
+                })}
             </div>
           ) : (
             <EmptyState title="No pending invites">Invite a teammate to collaborate on evidence and policies.</EmptyState>

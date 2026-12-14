@@ -49,6 +49,49 @@ test("labels scoped credentials and caller-asserted authority", () => {
   assert.equal(caller.enforcement.label, "Caller-asserted authority");
 });
 
+test("labels a bearer credential with agent-reported outcome as Level 2", () => {
+  const view = buildTrustView({
+    authorization: {
+      ...fixture.receipt,
+      credential: {
+        issuer: "stripe",
+        credentialType: "bearer",
+        thumbprint:
+          "0x9c29b0e8ec6ea8afe8cc0dbd07857e22a9c936a1eefa75184d1a86247d1a8d97",
+        singleUse: true,
+        ttlSeconds: 30,
+      },
+    },
+    outcome: {
+      ...fixture.receipt,
+      outcome: {
+        status: "success",
+        source: "agent_reported",
+        resultHash: `0x${"55".repeat(32)}`,
+      },
+    },
+    verification: { valid: true, recovered: fixture.expectedSigner },
+  });
+  assert.equal(view.enforcement.level, "Level 2");
+  assert.equal(view.enforcement.label, "Level 2 · scoped credential");
+});
+
+test("shows the recovered signer, not the signer claimed inside the record", () => {
+  const view = buildTrustView({
+    authorization: {
+      ...fixture.receipt,
+      attestation: {
+        signerKeyId: "0x000000000000000000000000000000000000dEaD",
+      },
+    },
+    verification: { valid: true, recovered: fixture.expectedSigner },
+  });
+  const signature = view.entities.find((entity) => entity.id === "signature");
+  assert.equal(signature?.hash, fixture.expectedSigner);
+  assert.match(String(signature?.detail), /Recovered/);
+  assert.doesNotMatch(String(signature?.detail), /0x000000000000000000000000000000000000dEaD/i);
+});
+
 test("tampering one signed field invalidates the receipt", () => {
   const tampered = tamperPayload({ receipt: fixture.receipt });
   const result = verifyReceipt(

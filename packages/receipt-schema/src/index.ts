@@ -220,13 +220,38 @@ const HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 /** Structural validation for v2 records; v1 records are returned unchanged. */
 export function validateReceipt(receipt: AnyReceipt): string[] {
   const errors: string[] = [];
-  const version = (receipt as { v: number }).v;
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
+    errors.push("receipt must be an object");
+    return errors;
+  }
+  const version = (receipt as { v?: number }).v;
   if (version === 1) return errors;
   if (version !== 2) {
     errors.push(`unsupported receipt version ${String(version)}`);
     return errors;
   }
   const rec = receipt as ReceiptV2;
+  // Guard the nested objects before reading them: validation runs on untrusted JSON and
+  // must return errors rather than throw a TypeError.
+  const requiredObjects = [
+    "authorization",
+    "call",
+    "grant",
+    "intent",
+    "policy",
+    "principal",
+    "agentMeta",
+    "attestation",
+  ] as const;
+  let missingObject = false;
+  for (const field of requiredObjects) {
+    const value = (rec as unknown as Record<string, unknown>)[field];
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      errors.push(`${field} is required`);
+      missingObject = true;
+    }
+  }
+  if (missingObject) return errors;
   if (!HASH_RE.test(rec.intentHash)) {
     errors.push("intentHash must be a 32-byte hash");
   }

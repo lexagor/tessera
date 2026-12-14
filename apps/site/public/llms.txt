@@ -1,0 +1,60 @@
+# Tessera
+
+> Enforcement and evidence for AI agent actions. Tessera authorises a specific tool call,
+> issues a scoped credential or broker-held grant, signs an EIP-712 action record, hash-chains
+> it per agent, and lets a third party verify it offline without trusting Tessera.
+
+This is a curated index of the documents that describe what the system actually does and what it
+does not. It follows the llms.txt proposal. For repository instructions, read `README.md`.
+
+Status and constraints: read [README](https://github.com/lexagor/tessera/blob/main/README.md).
+Authoritative security claims: read the security-guarantees link below.
+
+## Start here
+
+- [Security guarantees](https://github.com/lexagor/tessera/blob/main/docs/security-guarantees.md): the guarantee matrix — what each evidence path proves and does not prove
+- [Receipt specification](https://github.com/lexagor/tessera/blob/main/docs/receipt-spec.md): receipt v1 and v2, field by field
+- [Architecture](https://github.com/lexagor/tessera/blob/main/docs/architecture.md): request path, components, trust boundaries
+- [Proof of action](https://github.com/lexagor/tessera/blob/main/docs/proof-of-action.md): positioning, ICP and objections
+
+## Security and audit
+
+- [Threat model](https://github.com/lexagor/tessera/blob/main/docs/threat-model.md): threats, controls and the limits of each
+- [Controls matrix](https://github.com/lexagor/tessera/blob/main/docs/controls-matrix.md): invariant to code to test
+- [Audit brief](https://github.com/lexagor/tessera/blob/main/docs/audit-brief.md): scope and reproduction steps for a reviewer
+- [Audit readiness](https://github.com/lexagor/tessera/blob/main/docs/audit-readiness.md): what exists and what is missing
+- [Trust center](https://github.com/lexagor/tessera/blob/main/docs/trust-center.md): data handling and security posture
+- [Authority transitions](https://github.com/lexagor/tessera/blob/main/docs/authority-transitions.md): grant, revoke, rotate, narrow, step-up as signed evidence
+- [Provider attestations](https://github.com/lexagor/tessera/blob/main/docs/provider-attestations.md): how a provider's own signature corroborates a broker-observed outcome
+
+## Evidence and review
+
+- [Proof index](https://thetessera.xyz/proof/): three signed records and a tamper test, verifiable without an account
+- [Live production denial](https://thetessera.xyz/proof/live-denial.html): a real request denied by policy, with the signed JSON and an offline verify command
+- [Sandbox allow and outcome](https://thetessera.xyz/proof/sandbox-action.html): broker-authorised mock Stripe refund with a linked outcome
+- [Broker-observed Stripe test-mode refund](https://thetessera.xyz/proof/stripe-test-refund.html): a real test-mode call through a broker-held restricted key, no live money moved
+- [Tamper test](https://thetessera.xyz/proof/tamper-test.html): one signed field changed, verification fails offline
+- [Interactive verifier](https://verify.thetessera.xyz/verify/): runs in the browser, uploads nothing
+
+- [Evidence packs](https://github.com/lexagor/tessera/blob/main/docs/evidence-packs.md): what a security reviewer receives
+- [Security review readiness](https://github.com/lexagor/tessera/blob/main/docs/security-review-readiness.md): the questionnaire, answered
+- [Demo script](https://github.com/lexagor/tessera/blob/main/docs/demo-script.md): the end-to-end walkthrough
+- [GitHub Action](https://github.com/lexagor/tessera/blob/main/docs/github-action.md): verify receipts in CI and fail the build on a tampered record
+
+## Operation
+
+- [Benchmarks](https://github.com/lexagor/tessera/blob/main/BENCHMARKS.md): measured numbers and environment
+- [Cloud benchmark runbook](https://github.com/lexagor/tessera/blob/main/docs/benchmarks-cloud.md): how to produce a production baseline, which does not exist yet
+- [Golden path](https://github.com/lexagor/tessera/blob/main/docs/golden-path.md): full loop against real providers
+- [Distribution](https://github.com/lexagor/tessera/blob/main/docs/distribution.md): published packages and install paths
+
+## Repository
+
+- [README](https://github.com/lexagor/tessera/blob/main/README.md): overview and quickstart
+- [Changelog](https://github.com/lexagor/tessera/blob/main/CHANGELOG.md)
+
+## Optional
+
+- [Terms](https://github.com/lexagor/tessera/blob/main/docs/terms.md)
+- [Privacy](https://github.com/lexagor/tessera/blob/main/docs/privacy.md)
+- [Subprocessors](https://github.com/lexagor/tessera/blob/main/docs/subprocessors.md)

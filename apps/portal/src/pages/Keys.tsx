@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, environmentQuery, type AgentKey } from "../api";
@@ -23,6 +23,11 @@ export function KeysPage() {
   const [createdKey, setCreatedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setCreatedKey(null);
+    setError(null);
+  }, [environmentId]);
+
   const keys = useQuery({
     queryKey: ["agent-keys", environmentId],
     queryFn: () =>
@@ -45,7 +50,10 @@ export function KeysPage() {
   });
 
   const revoke = useMutation({
-    mutationFn: (id: string) => api(`/v1/agent-keys/${id}`, { method: "DELETE" }),
+    mutationFn: (id: string) =>
+      api(`/v1/agent-keys/${encodeURIComponent(id)}${environmentQuery(environmentId)}`, {
+        method: "DELETE",
+      }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["agent-keys"] });
     },

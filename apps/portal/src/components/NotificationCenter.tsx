@@ -20,6 +20,11 @@ function readSet(environmentId: string): Set<string> {
   }
 }
 
+/** Read state follows the alert's revision, so a new count or timestamp resurfaces it. */
+function itemKey(item: NotificationItem): string {
+  return `${item.id}:${item.count}:${item.createdAt ?? ""}`;
+}
+
 export function NotificationCenter() {
   const { environmentId } = useWorkspace();
   const [open, setOpen] = useState(false);
@@ -62,7 +67,7 @@ export function NotificationCenter() {
   });
 
   const items = query.data?.items ?? [];
-  const unread = items.filter((item) => !read.has(item.id));
+  const unread = items.filter((item) => !read.has(itemKey(item)));
 
   function persist(next: Set<string>) {
     setRead(next);
@@ -78,7 +83,7 @@ export function NotificationCenter() {
   }
 
   function markAllRead() {
-    persist(new Set(items.map((item) => item.id)));
+    persist(new Set(items.map(itemKey)));
   }
 
   return (
@@ -114,10 +119,10 @@ export function NotificationCenter() {
               {items.map((item) => (
                 <Link
                   key={item.id}
-                  className={`tf-notification-item ${read.has(item.id) ? "read" : ""}`}
+                  className={`tf-notification-item ${read.has(itemKey(item)) ? "read" : ""}`}
                   to={item.href}
                   onClick={() => {
-                    markRead(item.id);
+                    markRead(itemKey(item));
                     setOpen(false);
                   }}
                 >
@@ -126,7 +131,7 @@ export function NotificationCenter() {
                     <strong>{item.title}</strong>
                     <span>{item.detail}</span>
                   </span>
-                  {!read.has(item.id) ? <Badge tone={item.severity === "critical" ? "bad" : item.severity === "warning" ? "warn" : "muted"}>new</Badge> : null}
+                  {!read.has(itemKey(item)) ? <Badge tone={item.severity === "critical" ? "bad" : item.severity === "warning" ? "warn" : "muted"}>new</Badge> : null}
                 </Link>
               ))}
             </div>

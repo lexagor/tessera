@@ -1,16 +1,29 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { api } from "../api";
+import { api, environmentQuery } from "../api";
 import { useWorkspace } from "../App";
-import { Badge, Card, EmptyState, PageHeader, formatDate, shortHash } from "@tessera/ui";
+import {
+  Badge,
+  Card,
+  EmptyState,
+  ErrorBanner,
+  PageHeader,
+  SkeletonTable,
+  formatDate,
+  shortHash,
+} from "@tessera/ui";
 
 interface TransitionEvent {
   id: string;
   kind: string;
-  key_id: string;
-  key_name: string;
+  // The broker serializes key events in camelCase; snake_case is tolerated for older fixtures.
+  keyId?: string;
+  keyName?: string;
+  key_id?: string;
+  key_name?: string;
   at: string;
-  event_hash: string;
+  eventHash?: string;
+  event_hash?: string;
   details: {
     transitionType?: string;
     target?: string;
@@ -27,7 +40,7 @@ export function TransitionsPage() {
     queryKey: ["transitions", environmentId],
     queryFn: () =>
       api<{ items: TransitionEvent[]; verified?: boolean; signaturesValid?: boolean }>(
-        "/v1/transitions",
+        `/v1/transitions${environmentQuery(environmentId)}`,
       ),
     enabled: Boolean(environmentId),
   });
@@ -39,15 +52,28 @@ export function TransitionsPage() {
         title="Authority transitions"
         subtitle="Signed, hash-linked revocations, rotations, and scope changes."
         actions={
-          query.data?.verified === false ? (
-            <Badge tone="bad">ledger invalid</Badge>
-          ) : (
-            <Badge tone="ok">ledger verified</Badge>
-          )
+          query.isLoading
+            ? null
+            : query.isError
+              ? <Badge tone="bad">ledger unavailable</Badge>
+              : query.data?.verified === true
+                ? <Badge tone="ok">ledger verified</Badge>
+                : <Badge tone="bad">ledger invalid</Badge>
+        }
+      />
+      <ErrorBanner
+        message={
+          query.isError
+            ? query.error instanceof Error
+              ? query.error.message
+              : "Could not load authority transitions."
+            : null
         }
       />
       <Card>
-        {items.length ? (
+        {query.isLoading ? (
+          <SkeletonTable rows={4} columns={5} />
+        ) : items.length ? (
           <table className="tf-table">
             <thead>
               <tr>
@@ -66,15 +92,19 @@ export function TransitionsPage() {
                       {event.details.transitionType ?? event.kind}
                     </Badge>
                   </td>
-                  <td className="tf-mono">{event.details.target ?? event.key_name ?? event.key_id}</td>
+                  <td className="tf-mono">
+                    {event.details.target ?? event.keyName ?? event.key_name ?? event.keyId ?? event.key_id}
+                  </td>
                   <td className="tf-muted">{event.details.reason ?? "—"}</td>
                   <td>{formatDate(event.at)}</td>
-                  <td className="tf-mono">{shortHash(event.event_hash, 14)}</td>
+                  <td className="tf-mono">
+                    {shortHash(event.eventHash ?? event.event_hash, 14)}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
-        ) : (
+        ) : query.isError ? null : (
           <EmptyState title="No authority transitions">
             Revoke a grant or agent, rotate a key, or narrow a key scope. The signed event appears
             here and in the evidence pack.

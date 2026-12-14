@@ -485,6 +485,7 @@ export async function buildEvidenceSummary(
       FROM audit_log
      WHERE org_id = ${environment.org_id}
        AND action = 'policy.upserted'
+       AND details->>'environmentId' = ${environment.id}
        AND created_at >= ${filters.since}
        AND created_at <= ${filters.until}
   `;
@@ -769,16 +770,19 @@ export async function buildEvidenceSummary(
     `;
     const deltaReviewRows = await db()`
       SELECT count(*)::int AS reviews
-        FROM action_reviews
-       WHERE org_id = ${environment.org_id}
-         AND environment_id = ${environment.id}
-         AND resolved_at > ${sincePackAt}
+        FROM action_reviews r
+        JOIN actions a ON a.action_id = r.action_id
+       WHERE r.org_id = ${environment.org_id}
+         AND r.environment_id = ${environment.id}
+         AND r.resolved_at > ${sincePackAt}
+         AND (${agentId}::text IS NULL OR a.agent_id = ${agentId})
     `;
     const deltaPolicyRows = await db()`
       SELECT count(*)::int AS changes
         FROM audit_log
        WHERE org_id = ${environment.org_id}
          AND action = 'policy.upserted'
+         AND details->>'environmentId' = ${environment.id}
          AND created_at > ${sincePackAt}
     `;
     delta = {

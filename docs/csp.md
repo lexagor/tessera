@@ -11,7 +11,7 @@ The production Caddy configuration sends an enforced CSP (not report-only):
 
 The docs search script was moved out of each generated page into `/doc-search.js`; only the
 static JSON-LD block remains inline. `scripts/check-csp-hash.mjs` verifies the hash against the
-landing source and the Caddyfile.
+built landing page and the Caddyfile (run the site build first).
 
 ```bash
 node scripts/check-csp-hash.mjs

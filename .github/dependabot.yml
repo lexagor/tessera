@@ -4,7 +4,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 10
     groups:
       npm-patch-minor:
         patterns: ["*"]
@@ -15,7 +15,7 @@ updates:
     directory: /apps/broker
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 10
     groups:
       cargo-patch-minor:
         patterns: ["*"]
@@ -26,12 +26,31 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 10
+    groups:
+      # CodeQL's init/autobuild/analyze actions must move together; grouping all actions
+      # also keeps the pinned SHAs in the same PR.
+      github-actions:
+        patterns: ["*"]
     labels: ["dependencies", "ci"]
 
   - package-ecosystem: docker
     directory: /infra/docker
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 10
+    groups:
+      docker:
+        patterns: ["*"]
     labels: ["dependencies", "containers"]
+
+  - package-ecosystem: pip
+    directory: /packages/sdk-py
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      pip-patch-minor:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    labels: ["dependencies", "python"]

@@ -47,9 +47,9 @@
       "json": "/proof/stripe-test-refund.json",
       "expiresAt": null,
       "hostedVerifier": "https://verify.thetessera.xyz/verify/zumG5BY6b25CKFFrhmmkEV2BLy4UyF2TQioe4ADcc00",
-      "hostedVerifierExpiresAt": "2026-12-15T12:54:01.374Z",
+      "hostedVerifierExpiresAt": "2027-12-14T23:59:59.000Z",
       "caveat": "Stripe test mode only; no live money moved. The displayed refund ID came from the broker-observed response; the signed outcome binds the response result hash.",
-      "pageSha256": "8ef872d0b8ee53754fe12e2b903a0ee8cd74276efc194a5b414c056ba92d3d58",
+      "pageSha256": "1a64ec97d6aa94f5734b0bdda73a9e95758ec4da59702505aa11ab65f19e1f51",
       "jsonSha256": "bf7acc84d543f6e5aeba2ec8473ab8d38ab188aa6daf0c895c3e7e0ec5b3d34b"
     },
     {

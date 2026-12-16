@@ -13,8 +13,8 @@ describes the data processed through the hosted service at `app.thetessera.xyz`.
   evidence packs, verification links, integrations, and audit logs.
 - **Authentication data:** session identifiers and short-lived delegation/authority tokens.
 - **Operational data:** request logs, IP address, user agent, timestamps, error information,
-  and billing/plan state. We do not store payment card data; card processing is disabled while
-  billing is not live.
+  and billing/plan state. We do not store payment card data; card processing is not active
+  during early access.
 - **Customer content:** data supplied through the API, broker, evidence packs, webhooks, or
   support requests. Production provider credentials added through integrations are encrypted at rest in the
   control plane; broker-held grants remain in the broker.

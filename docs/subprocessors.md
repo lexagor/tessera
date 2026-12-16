@@ -13,7 +13,7 @@ deployments.
 | GitHub | Source hosting, CI, container registry, release artifacts | United States | Active |
 | Resend | Transactional email delivery (when `EMAIL_PROVIDER=resend`) | United States | Optional |
 | Customer-selected S3-compatible storage | Evidence pack storage (when `EVIDENCE_S3_*` is configured) | Customer-controlled | Optional |
-| Stripe | Subscription billing and customer portal | United States | Disabled (billing not live) |
+| Stripe | Subscription billing and customer portal | United States | Not active during early access |
 
 We do not use advertising, analytics, or data-broker subprocessors. The service uses the
 customer's own OIDC provider for enterprise SSO when configured. We will update this page

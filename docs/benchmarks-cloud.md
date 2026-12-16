@@ -1,7 +1,8 @@
 # Cloud benchmark runbook
 
-The committed benchmark numbers are local Apple M5 + mock issuer. Do not present them as a
-production SLA. This runbook produces a real cloud baseline with Postgres and a KMS/HSM bridge.
+The committed benchmark numbers are local Apple Silicon (ARM64) + mock issuer. Do not present
+them as a production SLA. This runbook produces a real cloud baseline with Postgres and a
+KMS/HSM bridge.
 
 ## Target shape
 

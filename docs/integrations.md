@@ -21,6 +21,9 @@ Preview providers can be configured and governed today. Their production issuer 
 wired into the broker yet; local demo mode registers mock issuers so the end-to-end setup test
 action still runs without a live provider credential.
 
+Compatibility is not endorsement. Production coverage varies by provider; the provider status
+table above is the source of truth.
+
 ## Connecting a provider
 
 A connection does three things:

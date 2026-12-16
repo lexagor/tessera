@@ -1,8 +1,9 @@
 # Design Partner Program
 
-A white-glove pilot for AI-native teams whose enterprise deal is stuck in security review. We
-are recruiting **three** design partners to instrument one consequential agent action, produce
-a verification page, and run a tabletop security review.
+A white-glove pilot for AI-native teams whose enterprise deal is stuck in security review. The
+Design Partner Program (Q1 Cohort) is onboarding engineering teams deploying autonomous agents
+with write/spend permissions to instrument one consequential action, produce a verification
+page, and run a tabletop security review.
 
 ## Who it's for
 
@@ -71,9 +72,9 @@ Fintech, dev-tool, and vertical-agent companies are the best first fits.
 > what it did on whose authority. Tessera enforces that per action and produces a signed record
 > a third party can verify offline.
 >
-> We're working with three AI-native teams to instrument one action, produce a verification
-> page, and run a tabletop security review. Free for six weeks; if it answers the reviewer, we
-> discuss commercial terms for a paid deployment.
+> We're onboarding a limited cohort of AI-native teams to instrument one action, produce a
+> verification page, and run a tabletop security review. Free for six weeks; if it answers the
+> reviewer, we discuss commercial terms for a paid deployment.
 >
 > Worth a 20-minute call?
 >

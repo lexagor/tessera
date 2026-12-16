@@ -351,8 +351,8 @@ export function SettingsPage() {
               </div>
             ) : (
               <p className="tf-muted">
-                Tessera is in design-partner mode. Billing is disabled until the pilot program
-                converts; usage limits still apply.
+                The hosted service is currently in free early access. Paid plans are not enabled
+                for this workspace yet; usage limits still apply.
               </p>
             )}
           </>

@@ -4,6 +4,9 @@
 
 [thetessera.xyz](https://thetessera.xyz) · [docs](https://thetessera.xyz/docs/)
 
+Built by [@logosmonger](https://x.com/logosmonger) — happy to chat about agent security
+architecture.
+
 Tessera enforces what an agent may do, then binds the agent, the delegating human, the intent,
 the policy, the tool definition, the credential, and the outcome into a signed action record.
 A third party can verify that record offline — without trusting Tessera, the agent vendor, or
@@ -28,7 +31,7 @@ Provider API / proxy                 EIP-712 signed receipt
                               Public verifier / evidence pack
 ```
 
-Status: **live at `thetessera.xyz` with Auth0 login; billing is disabled and design partners are the next rollout step.** The
+Status: **Core implementation complete. Hosted control plane is live at `thetessera.xyz` (currently in free early access for selected engineering teams).** The
 Rust broker ships the authorize → broker → receipt → chain → verify loop with provider
 adapters, broker-observed proxy outcomes, authority transitions, revocation, KMS/HSM bridge
 signing, quotas, and 300+ tests. The control plane (`apps/api`) and tenant portal (`apps/portal`)
@@ -43,8 +46,8 @@ A policy grant can also require **human approval** (`requiresApproval`): the bro
 nothing until an authenticated approver accepts, and the released receipt binds that subject,
 the exact `argsHash` they approved, and the signed ledger event. Rejections and expiries are
 signed denials; nothing is minted on the way out.
-Auth0 is live; billing is intentionally disabled and design-partner evidence is the next distribution step.
-Pre-revenue; recruiting design partners.
+Auth0 login is live. Design Partner Program (Q1 Cohort): onboarding engineering teams deploying
+autonomous agents with write/spend permissions.
 
 ## Verify a proof of action
 
@@ -132,7 +135,8 @@ npm install @tessera-verify/langchain
 
 ## Performance
 
-Measured on an Apple M5 development machine with a mock issuer (not a production benchmark):
+Measured on an Apple Silicon (ARM64) machine with 16 GB RAM and a mock issuer (not a production
+benchmark):
 
 - policy evaluation + CEL: **4.70 µs**;
 - EIP-712 receipt signing: **23.42 µs**;
@@ -247,7 +251,7 @@ docs/              Architecture, threat model, receipt spec, controls, RFCs
 
 ## Documentation
 
-Public documentation only. Operator, security-assessment, investor, and fundraising documents are kept in a private workspace and are not part of this repository.
+This repository contains the open-source core, SDKs, and public documentation.
 
 - [`CHANGELOG.md`](CHANGELOG.md) — release history
 - [`BENCHMARKS.md`](BENCHMARKS.md) — reproducible broker, HTTP, concurrency, and verifier benchmarks
@@ -272,7 +276,7 @@ Public documentation only. Operator, security-assessment, investor, and fundrais
 - [`docs/evidence-packs.md`](docs/evidence-packs.md) — framework coverage, reviewer reports, and share links
 - [`docs/distribution.md`](docs/distribution.md) — public repo, npm packages, and verifier rollout
 - [`docs/demo-script.md`](docs/demo-script.md) — product demo recording sequence
-- [`docs/pricing.md`](docs/pricing.md) — billing status and current plan limits
+- [`docs/pricing.md`](docs/pricing.md) — early-access plans and current usage limits
 - [`docs/rls.md`](docs/rls.md) — broker row-level security and automated check
 - [`docs/data-lifecycle.md`](docs/data-lifecycle.md) — export, deletion request, retention, and purge
 - [`docs/dependency-updates.md`](docs/dependency-updates.md) — Renovate policy

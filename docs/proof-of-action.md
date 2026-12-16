@@ -78,11 +78,11 @@ open verifier; 10-minute integration; evidence mapped to the controls a reviewer
 | "Our customers don't ask for cryptographic proof." | They ask for audit trails, attribution, and retention. Tessera delivers those in a form their security team can verify. Cryptography is the how, not the what. |
 | "You're a solo founder." | The core is open source, the verifier is independent, the security docs and test suite are public, and we will do a joint security review with your team. |
 
-## Billing status
+## Access and commercial terms
 
-Billing is not enabled in the current design-partner deployment. See
-[`pricing.md`](pricing.md). Commercial terms are agreed after the pilot; do not publish a
-public price until checkout and support are live.
+The hosted control plane is currently in free early access for selected engineering teams. The
+Design Partner Program is a free six-week pilot; commercial terms for a paid deployment are
+agreed in a written order form after the pilot. See [`pricing.md`](pricing.md).
 
 ## What Tessera is not
 
@@ -99,7 +99,7 @@ hash chains, and offline verification.
 | 3–6 | Design partners | 3 instrumented actions; verification page; tabletop security review |
 | 6–8 | Evidence | Evidence pack accepted by one security reviewer |
 | 8–10 | Convert | Agree commercial terms for the first paid pilot |
-| 10–12 | Repeat | Second paid pilot; go/no-go on pre-seed or bootstrap |
+| 10–12 | Repeat | Second paid pilot; go/no-go on expanding the program |
 
 **Go criteria:** 20 interviews by day 30, 3 design partners by day 60, 2 paid-pilot commitments by day 90,
 one security reviewer accepts the evidence pack, one case study approved.

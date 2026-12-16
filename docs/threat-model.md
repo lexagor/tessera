@@ -82,7 +82,8 @@ goals, following STRIDE-style categories. Living document.
 - KMS/HSM custody depends on the operator-provided bridge; the in-process key remains the default.
 - Anchor confirmation is best-effort (bounded poll). Reorged txs are detected and re-anchored; a chain-level rollback of already-finalized roots is not attempted.
 - RLS requires a non-superuser role: superusers bypass policies, so the operator must run the broker as an app role (documented in `docs/rls.md`).
-- No third-party audit yet; `docs/audit-readiness.md` prepares one. Schedule it with a design partner.
+- A formal third-party audit is a planned milestone; `docs/audit-readiness.md` prepares the
+  scope and evidence. Schedule it with a design partner.
 
 ## Controls added in v1.5 (hardening pass)
 
@@ -672,4 +673,3 @@ forgery path.
 - **Residual risk, stated plainly.** A provider that signs false statements about itself
   produces a valid attestation. The record says who asserted what and how it was verified; it
   does not make the assertion true.
-

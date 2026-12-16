@@ -1,14 +1,15 @@
-# Plans and Billing Status
+# Plans and Access
 
-**Billing is not enabled in the current design-partner deployment.** There is no checkout,
-subscription, or card charge. Usage limits still apply to protect the shared service.
+**The hosted control plane is currently in free early access for selected engineering teams.**
+There is no checkout, subscription, or card charge during early access. Usage limits still
+apply to protect the shared service.
 
 ## Current offer
 
-The design-partner program is a free six-week pilot: one consequential action, sandbox
+The Design Partner Program is a free six-week pilot: one consequential action, sandbox
 credentials, a verification page, and a tabletop security review. Commercial terms for a paid
-deployment are agreed in a written order form after the pilot. Public list pricing is
-intentionally withheld until billing and the support model are live.
+deployment are agreed in a written order form after the pilot. Public list pricing will be
+announced before any paid plan is introduced.
 
 ## Plan limits
 

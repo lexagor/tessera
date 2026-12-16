@@ -10,8 +10,8 @@ organization.
 ## Service
 
 Tessera provides per-action policy enforcement, scoped credential issuance, signed action
-records, evidence packs, and offline verification. The service is offered as a design-partner
-and evaluation deployment. Features, limits, and availability may change during the pilot.
+records, evidence packs, and offline verification. The service is currently offered as an
+early-access deployment. Features, limits, and availability may change during early access.
 
 ## Accounts and access
 
@@ -41,8 +41,8 @@ licenses.
 
 ## Fees
 
-Billing is not enabled in the current design-partner deployment. If paid plans are introduced,
-we will provide pricing and terms before charging. Usage limits may apply during evaluation.
+The service is currently free during early access. If paid plans are introduced, we will
+provide pricing and terms before charging. Usage limits may apply during early access.
 
 ## Confidentiality
 

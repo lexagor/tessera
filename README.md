@@ -31,7 +31,7 @@ Provider API / proxy                 EIP-712 signed receipt
                               Public verifier / evidence pack
 ```
 
-Status: **Production-ready core. Hosted control plane is live at `thetessera.xyz` (currently in free early access for selected engineering teams).** The
+Status: **Core implementation complete. Hosted control plane is live at `thetessera.xyz` (currently in free early access for selected engineering teams).** The
 Rust broker ships the authorize → broker → receipt → chain → verify loop with provider
 adapters, broker-observed proxy outcomes, authority transitions, revocation, KMS/HSM bridge
 signing, quotas, and 300+ tests. The control plane (`apps/api`) and tenant portal (`apps/portal`)

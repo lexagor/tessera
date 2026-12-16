@@ -21,9 +21,6 @@ git remote add origin git@github.com:<org>/tessera.git
 git push -u origin main
 ```
 
-Keep the strategy/fundraise/interview docs out of the public tree (see `.gitignore` and
-`apps/site/build.mjs`).
-
 ## 2. npm packages
 
 The `@tessera-verify` scope must exist. `receipt-schema`, `verify`, `sdk-ts`, and `langchain`

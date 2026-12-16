@@ -49,7 +49,9 @@ and WORM storage requirements depend on the deployment and should be reviewed wi
 - A receipt proves the broker signed the record; it does not prove the underlying provider
   executed correctly.
 - The evidence pack maps records to controls; it is not a certification or legal opinion.
-- SOC 2 Type I/II and a third-party pen test are on the roadmap, not current claims.
+- SOC 2 Type I control mapping is in progress; a formal third-party audit is targeted for
+  Q1 2027. SOC 2 Type II and an external penetration test are later milestones. No
+  certification, audit report, or penetration-test report exists yet.
 - The v2 `principal` binding is caller-attested unless an authority token is present. With an
   authority HMAC secret configured, the API derives short-lived HS256 tokens from the
   OIDC-authenticated session (owner-bound agent keys) or an explicit per-call token; the broker

@@ -61,19 +61,20 @@ provider adapters and an open verifier.
 - Broker implemented: authorize, Stripe/GitHub/AWS STS adapters, signed receipts, hash chains,
   Merkle anchoring, revocation, quotas, KMS signing, independent verifier.
 - 322 Rust tests; cross-language hashing parity with the TypeScript SDK.
-- Receipt v2, the control plane, evidence portal, public site, and Auth0 login are live; billing is disabled and design-partner evidence is the remaining rollout work.
-- **Pre-revenue.** Recruiting design partners.
+- Receipt v2, the control plane, evidence portal, public site, and Auth0 login are live; the
+  hosted control plane is in free early access for selected engineering teams.
+- **Design Partner Program (Q1 Cohort):** onboarding engineering teams deploying autonomous
+  agents with write/spend permissions.
 
 ## Business model
 
-Billing is disabled in the current design-partner deployment. Commercial terms are scoped
-after a successful pilot; no public price list is published yet. Not per seat.
+The Design Partner Program is free for the six-week pilot. Commercial terms for a paid
+deployment are scoped after a successful pilot; no public price list is published yet. Not per
+seat.
 
-## The ask
+## Get involved
 
 - **Design partners:** AI-native teams with one consequential agent action to instrument.
   Free 6-week pilot; commercial terms follow the pilot.
-- **Investors:** pre-seed to reach repeatable paid pilots; the model targets paid-pilot conversion by
-  year two.
 
 **Contact:** founders@thetessera.xyz

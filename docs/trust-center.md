@@ -48,7 +48,8 @@ account. Revoking the link does not alter the underlying records.
 
 ## Current limitations
 
-- SOC 2 Type I/II and a third-party pen test are on the roadmap, not current claims.
+- SOC 2 Type I control mapping is in progress; a formal third-party audit is targeted for
+  Q1 2027. SOC 2 Type II and an external penetration test are later milestones.
 - Auth0 OIDC login is live. Direct broker-side OIDC/JWKS authority-token verification and
   enterprise Okta/Entra validation remain future work beyond the current API-minted HS256 mode.
 - SCIM Users and role-mapped Groups are implemented; self-service customer SSO and

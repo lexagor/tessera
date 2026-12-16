@@ -8,7 +8,7 @@ latency.
 
 | | |
 |---|---|
-| Machine | Apple M5, 16 GB RAM |
+| Machine | Apple Silicon (ARM64), 16 GB RAM |
 | OS | macOS 27.2 |
 | Rust | 1.98.1 |
 | Node | 22.23.4 |

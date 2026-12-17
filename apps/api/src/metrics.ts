@@ -52,7 +52,6 @@ export function renderMetrics(): string {
     `tessera_api_request_duration_seconds_count ${counters.requests}`,
     "# HELP tessera_api_uptime_seconds Process uptime",
     "# TYPE tessera_api_uptime_seconds gauge",
-    "# TYPE tessera_api_uptime_seconds gauge",
     `tessera_api_uptime_seconds ${Math.floor((Date.now() - startedAt) / 1000)}`,
     "",
   ].join("\n");

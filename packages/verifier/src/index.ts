@@ -128,8 +128,16 @@ export function verifyReceipt(
   domain: VerifyDomain,
   expectedSigner?: string,
 ): VerifyReceiptResult {
+  if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
+    return { valid: false, payloadHash: "", errors: ["receipt must be an object"] };
+  }
   const errors = validateReceipt(receipt);
-  const hash = payloadHash(receipt);
+  let hash = "";
+  try {
+    hash = payloadHash(receipt);
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : String(error));
+  }
   if (!receipt.signature) errors.push("receipt is unsigned");
   let recovered: string | undefined;
   if (receipt.signature) {
@@ -143,6 +151,9 @@ export function verifyReceipt(
     expectedSigner && recovered
       ? recovered.toLowerCase() === expectedSigner.toLowerCase()
       : undefined;
+  if (matchesExpected === false) {
+    errors.push("recovered signer does not match expectedSigner");
+  }
   return {
     valid: errors.length === 0,
     ...(recovered ? { recovered } : {}),

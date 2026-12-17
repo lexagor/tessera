@@ -233,7 +233,7 @@ function ApprovalRow({
             <>
               <input
                 className="tf-input"
-                placeholder="Note (recorded with the decision)"
+                placeholder="Add a note (optional)"
                 aria-label={`Decision note for ${hold.tool}`}
                 value={note}
                 maxLength={512}

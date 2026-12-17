@@ -284,7 +284,7 @@ export function IntegrationsPage() {
           </div>
           <span className="tf-muted">{connected} connected · {items.length} configured · {providers.length} available</span>
         </div>
-        <div className="tf-coverage-bar" aria-label="Provider connection coverage">
+        <div className="tf-coverage-bar" role="img" aria-label="Provider connection coverage">
           {providers.map((provider) => {
             const connection = byProvider.get(provider.id);
             return (

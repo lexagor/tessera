@@ -13,6 +13,14 @@ if [ -d "$TARGET" ] && [ "$(find "$TARGET" -mindepth 1 -maxdepth 1 | head -1)" ]
 fi
 mkdir -p "$TARGET"
 tar -tzf "$ARCHIVE" >/dev/null
-tar -xzf "$ARCHIVE" -C "$TARGET"
+if tar -tzf "$ARCHIVE" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+  echo "refusing archive with absolute or parent-traversal paths" >&2
+  exit 2
+fi
+if tar -tvzf "$ARCHIVE" | awk 'substr($1,1,1) ~ /[lh]/ {found=1} END {exit found ? 0 : 1}'; then
+  echo "refusing archive containing symlinks or hardlinks" >&2
+  exit 2
+fi
+tar --no-same-owner --no-same-permissions -xzf "$ARCHIVE" -C "$TARGET"
 count=$(find "$TARGET" -type f | wc -l | tr -d ' ')
 echo "evidence restore complete: $count file(s) in $TARGET"

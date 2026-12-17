@@ -113,6 +113,19 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     return [...map.entries()];
   }, [results]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    input.current?.focus();
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose, input]);
+
   if (!open) return null;
 
   function choose(result: PaletteResult) {

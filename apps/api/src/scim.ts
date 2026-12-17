@@ -1,5 +1,7 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 
+import { audit } from "./audit.js";
+import { clientIp } from "./client-ip.js";
 import { db, withAdminContext, withOrgContext, withOrgWriteLock } from "./db.js";
 import { randomToken, sha256, uuid } from "./crypto.js";
 import { env } from "./env.js";
@@ -29,7 +31,9 @@ scimRoutes.use(
   rateLimit({
     name: "SCIM",
     limit: env.RATE_LIMIT_SCIM_PER_MINUTE,
-    key: (c) => `scim:${sha256(c.req.header("authorization") ?? "")}`,
+    // Key by client IP so an attacker cannot rotate arbitrary bearer values for a fresh
+    // bucket and bypass the limiter (and so token guessing is actually rate-limited).
+    key: (c) => `scim:${clientIp(c)}`,
   }) as unknown as MiddlewareHandler<ScimEnv>,
 );
 
@@ -56,6 +60,29 @@ async function seatLimitReached(orgId: string, incoming: string[]): Promise<bool
     if (!existing[0]) additional += 1;
   }
   return Number(totalRows[0]?.total ?? 0) + additional > plan.members;
+}
+
+async function revokeDelegatedAgentKeys(orgId: string, userId: string): Promise<number> {
+  const result = await db()`
+    UPDATE agent_keys k
+       SET revoked_at = now()
+      FROM environments e
+     WHERE k.environment_id = e.id
+       AND e.org_id = ${orgId}
+       AND k.delegated_user_id = ${userId}
+       AND k.revoked_at IS NULL
+  `;
+  return result.count;
+}
+
+async function isLastOwner(orgId: string, userId: string): Promise<boolean> {
+  const rows = await db()`
+    SELECT count(*)::int AS owners,
+           count(*) FILTER (WHERE user_id = ${userId})::int AS target
+      FROM memberships
+     WHERE org_id = ${orgId} AND role = 'owner'
+  `;
+  return Number(rows[0]?.owners ?? 0) <= 1 && Number(rows[0]?.target ?? 0) === 1;
 }
 
 const requireScimToken: MiddlewareHandler<ScimEnv> = async (c, next) => {
@@ -166,9 +193,9 @@ function emailFromBody(body: Record<string, any>): string | null {
     body.userName ??
     (Array.isArray(body.emails) ? body.emails.find((entry: any) => entry?.primary)?.value : null) ??
     (Array.isArray(body.emails) ? body.emails[0]?.value : null);
-  return typeof candidate === "string" && candidate.includes("@")
-    ? candidate.trim().toLowerCase()
-    : null;
+  if (typeof candidate !== "string") return null;
+  const email = candidate.trim().toLowerCase();
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
 }
 
 function roleFromBody(body: Record<string, any>): ScimRole {
@@ -196,8 +223,10 @@ scimRoutes.get("/Users", async (c) => {
        AND (${filter.value}::text IS NULL OR lower(u.email) = lower(${filter.value}))
      ORDER BY m.created_at
   `;
-  const startIndex = Math.max(1, Number(c.req.query("startIndex") ?? 1));
-  const count = Math.min(500, Math.max(1, Number(c.req.query("count") ?? 100)));
+  const rawStart = Number(c.req.query("startIndex") ?? 1);
+  const rawCount = Number(c.req.query("count") ?? 100);
+  const startIndex = Number.isFinite(rawStart) ? Math.max(1, Math.trunc(rawStart)) : 1;
+  const count = Number.isFinite(rawCount) ? Math.min(500, Math.max(1, Math.trunc(rawCount))) : 100;
   const page = rows.slice(startIndex - 1, startIndex - 1 + count);
   return c.json({
     schemas: [LIST_SCHEMA],
@@ -275,6 +304,13 @@ scimRoutes.post("/Users", async (c) => {
     },
   );
   if (!outcome.ok) return scimError(c, outcome.status, outcome.detail);
+  await audit({
+    orgId,
+    actorType: "scim",
+    action: "scim.user_created",
+    target: outcome.userId,
+    details: { role, scimTokenId: c.get("scimTokenId") },
+  });
   c.header("location", `/scim/v2/Users/${outcome.userId}`);
   return c.json(userResource(outcome.row, orgId), 201);
 });
@@ -295,6 +331,7 @@ scimRoutes.patch("/Users/:id", async (c) => {
   `;
   if (!membership[0]) return scimError(c, 404, "User not found");
 
+  let changed = false;
   for (const operation of operations) {
     const op = String(operation.op ?? "").toLowerCase();
     if (op !== "replace" && op !== "add") continue;
@@ -303,21 +340,46 @@ scimRoutes.patch("/Users/:id", async (c) => {
     if (path === "active" || (value && typeof value === "object" && "active" in value)) {
       const active = path === "active" ? value === true || value === "true" : value.active === true;
       if (!active) {
+        if (await isLastOwner(orgId, userId)) {
+          return scimError(c, 409, "Cannot deactivate the last workspace owner");
+        }
         await db()`DELETE FROM memberships WHERE org_id = ${orgId} AND user_id = ${userId}`;
+        const revokedKeys = await revokeDelegatedAgentKeys(orgId, userId);
+        await audit({
+          orgId,
+          actorType: "scim",
+          action: "scim.user_deactivated",
+          target: userId,
+          details: { scimTokenId: c.get("scimTokenId"), revokedAgentKeys: revokedKeys },
+        });
         return c.json({ ...userResource(membership[0] as Record<string, any>, orgId), active: false });
       }
     }
     if (path === "name.formatted" || (path === "" && value?.name?.formatted)) {
       const name = String(path === "name.formatted" ? value : value.name.formatted).slice(0, 200);
       await db()`UPDATE users SET name = ${name} WHERE id = ${userId}`;
+      changed = true;
     }
     if (path === "roles" || path === "role") {
       const role = roleFromBody({ roles: Array.isArray(value) ? value : [{ value }] });
+      if (await isLastOwner(orgId, userId)) {
+        return scimError(c, 409, "Cannot demote the last workspace owner");
+      }
       await db()`
         UPDATE memberships SET role = ${role}
          WHERE org_id = ${orgId} AND user_id = ${userId}
       `;
+      changed = true;
     }
+  }
+  if (changed) {
+    await audit({
+      orgId,
+      actorType: "scim",
+      action: "scim.user_updated",
+      target: userId,
+      details: { scimTokenId: c.get("scimTokenId") },
+    });
   }
   const rows = await db()`
     SELECT u.id AS user_id, u.email, u.name, m.role, m.created_at
@@ -329,11 +391,22 @@ scimRoutes.patch("/Users/:id", async (c) => {
 
 scimRoutes.delete("/Users/:id", async (c) => {
   const orgId = c.get("scimOrgId");
+  if (await isLastOwner(orgId, c.req.param("id"))) {
+    return scimError(c, 409, "Cannot remove the last workspace owner");
+  }
   const result = await db()`
     DELETE FROM memberships
      WHERE org_id = ${orgId} AND user_id = ${c.req.param("id")}
   `;
   if (result.count === 0) return scimError(c, 404, "User not found");
+  const revokedKeys = await revokeDelegatedAgentKeys(orgId, c.req.param("id"));
+  await audit({
+    orgId,
+    actorType: "scim",
+    action: "scim.user_removed",
+    target: c.req.param("id"),
+    details: { scimTokenId: c.get("scimTokenId"), revokedAgentKeys: revokedKeys },
+  });
   return c.body(null, 204);
 });
 
@@ -360,7 +433,7 @@ function groupMemberIds(body: Record<string, any>): string[] {
         .map((member: any) => (typeof member === "string" ? member : member?.value))
         .filter((value: unknown): value is string => typeof value === "string" && /^[0-9a-f-]{36}$/i.test(value)),
     ),
-  );
+  ).slice(0, 500);
 }
 
 function groupResource(row: Record<string, any>, users: Map<string, string>) {
@@ -455,7 +528,7 @@ scimRoutes.post("/Groups", async (c) => {
   const orgId = c.get("scimOrgId");
   const body = (await c.req.json().catch(() => null)) as Record<string, any> | null;
   if (!body) return scimError(c, 400, "Invalid JSON body");
-  const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
+  const displayName = typeof body.displayName === "string" ? body.displayName.trim().slice(0, 200) : "";
   if (!displayName) return scimError(c, 400, "displayName is required");
   const role = groupRole(body);
   const id = uuid();
@@ -473,6 +546,13 @@ scimRoutes.post("/Groups", async (c) => {
     return scimError(c, 403, "The workspace seat limit for this plan has been reached");
   }
   const row = await groupRow(orgId, id);
+  await audit({
+    orgId,
+    actorType: "scim",
+    action: "scim.group_created",
+    target: id,
+    details: { role, memberCount: memberIds.length, scimTokenId: c.get("scimTokenId") },
+  });
   c.header("location", `/scim/v2/Groups/${id}`);
   return c.json(groupResource(row as Record<string, any>, await orgUsers(orgId)), 201);
 });
@@ -523,6 +603,13 @@ scimRoutes.patch("/Groups/:id", async (c) => {
   if (!(await applyGroupMembership(orgId, members, role))) {
     return scimError(c, 403, "The workspace seat limit for this plan has been reached");
   }
+  await audit({
+    orgId,
+    actorType: "scim",
+    action: "scim.group_updated",
+    target: id,
+    details: { role, memberCount: members.length, scimTokenId: c.get("scimTokenId") },
+  });
   return c.json(groupResource((await groupRow(orgId, id)) as Record<string, any>, await orgUsers(orgId)));
 });
 
@@ -530,6 +617,13 @@ scimRoutes.delete("/Groups/:id", async (c) => {
   const orgId = c.get("scimOrgId");
   const result = await db()`DELETE FROM scim_groups WHERE org_id = ${orgId} AND id = ${c.req.param("id")}`;
   if (result.count === 0) return scimError(c, 404, "Group not found");
+  await audit({
+    orgId,
+    actorType: "scim",
+    action: "scim.group_deleted",
+    target: c.req.param("id"),
+    details: { scimTokenId: c.get("scimTokenId") },
+  });
   return c.body(null, 204);
 });
 

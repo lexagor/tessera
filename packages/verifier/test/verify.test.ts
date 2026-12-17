@@ -59,6 +59,7 @@ test("detects a tampered v2 record", () => {
   const tampered = structuredClone(fixture.receipt);
   tampered.call.argsHash = `0x${"42".repeat(32)}`;
   const result = verifyReceipt(tampered, fixture.domain, fixture.expectedSigner);
+  assert.equal(result.valid, false);
   assert.equal(result.matchesExpected, false);
   assert.notEqual(result.payloadHash, fixture.expectedPayloadHash);
 });

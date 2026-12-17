@@ -48,6 +48,8 @@ struct AuthorityClaims {
     authority_ref: Option<String>,
     #[serde(default)]
     principal_type: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
     tenant: String,
     agent_id: String,
 }
@@ -152,6 +154,18 @@ impl AuthorityVerifier {
             if kind.is_empty() || kind.len() > 64 {
                 return Err(BrokerError::Invalid(
                     "authority token principal_type must be 1..=64 bytes".into(),
+                ));
+            }
+            if kind != "user" {
+                return Err(BrokerError::Invalid(
+                    "authority token principal_type must be 'user'".into(),
+                ));
+            }
+        }
+        if let Some(scope) = &claims.scope {
+            if scope != "agent:authorize" {
+                return Err(BrokerError::Invalid(
+                    "authority token scope must be 'agent:authorize'".into(),
                 ));
             }
         }

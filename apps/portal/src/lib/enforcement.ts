@@ -7,8 +7,10 @@ export function enforcementLabel(input: {
   denied: boolean;
   outcomeSource?: string | null;
   credential?: Record<string, any> | null;
+  verified?: boolean;
 }): EnforcementLabel {
   if (input.denied) return { tone: "bad", label: "Policy denied" };
+  if (input.verified === false) return { tone: "bad", label: "Signature check failed" };
   if (input.outcomeSource === "provider_attested") {
     return { tone: "ok", label: "Level 1+ · provider-attested" };
   }

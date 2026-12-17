@@ -17,7 +17,11 @@ present=0
 failures=0
 for table in $TABLES; do
   row=$(psql_cmd "SELECT c.relrowsecurity::int || ':' || c.relforcerowsecurity::int || ':' || (SELECT count(*) FROM pg_policies p WHERE p.schemaname='public' AND p.tablename=c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname='$table' AND c.relkind IN ('r','p')")
-  [ -n "$row" ] || continue
+  if [ -z "$row" ]; then
+    echo "FAIL: $table is missing"
+    failures=$((failures + 1))
+    continue
+  fi
   present=$((present + 1))
   enabled=${row%%:*}; rest=${row#*:}; forced=${rest%%:*}; policies=${rest#*:}
   if [ "$enabled" != "1" ] || [ "$forced" != "1" ] || [ "$policies" -lt 1 ]; then

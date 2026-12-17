@@ -78,7 +78,7 @@ export function ActionDetailPage() {
   const outcomeStatus = outcomeRef?.status ?? action.outcomeStatus ?? "pending";
   const outcomeSource = outcomeRef?.source ?? "not recorded";
   const signer = action.verification?.recovered;
-  const enforcement = enforcementLabel({ denied, outcomeSource, credential });
+  const enforcement = enforcementLabel({ denied, outcomeSource, credential, verified: verificationKnown ? verified : undefined });
 
   const timeline = [
     {

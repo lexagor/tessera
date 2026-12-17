@@ -13,7 +13,7 @@ export interface EnforcementView {
   /// `Level 1+` is a broker-proxied call that additionally carries the provider's own
   /// signature over the outcome — stronger than observation alone, still only the provider's
   /// claim about itself.
-  level: "Level 1+" | "Level 1" | "Level 2" | "Caller-asserted" | "Policy denial";
+  level: "Level 1+" | "Level 1" | "Level 2" | "Caller-asserted" | "Policy denial" | "Unverified";
   label: string;
   detail: string;
 }
@@ -71,6 +71,7 @@ export function buildTrustView(input: {
   const outcomeRef = outcome.outcome ?? {};
   const attestation = authorization.attestation ?? {};
   const valid = input.verification?.valid === true;
+  const verificationFailed = input.verification !== undefined && !valid;
   const entities: TrustEntity[] = [
     {
       id: "human",
@@ -146,7 +147,7 @@ export function buildTrustView(input: {
               `event ${String(outcomeRef.attestation.eventId ?? "—")}`,
             ].join(" · "),
             hash: outcomeRef.attestation.eventHash,
-            state: "valid" as const,
+            state: valid ? ("valid" as const) : ("invalid" as const),
           },
         ]
       : []),
@@ -208,7 +209,13 @@ export function buildTrustView(input: {
   const brokerObserved = outcomeRef.source === "broker_observed";
   const providerAttested = outcomeRef.source === "provider_attested";
   const brokerHeld = credential.credentialType === "broker_grant";
-  const enforcement: EnforcementView = decision === "deny"
+  const enforcement: EnforcementView = verificationFailed
+    ? {
+        level: "Unverified",
+        label: "Signature invalid",
+        detail: "The record's signature or payload hash did not verify; its claims are not trusted.",
+      }
+    : decision === "deny"
     ? {
         level: "Policy denial",
         label: "Denied by policy",

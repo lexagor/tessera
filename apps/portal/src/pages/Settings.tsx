@@ -58,12 +58,14 @@ export function SettingsPage() {
     queryKey: ["billing"],
     queryFn: () => api<BillingState>("/v1/billing"),
   });
+  const canManageWebhooks = me.role === "owner" || me.role === "admin";
   const webhooks = useQuery({
     queryKey: ["webhooks"],
     queryFn: () =>
       api<{ items: Array<{ id: string; url: string; events: string[]; active: boolean; created_at: string }> }>(
         "/v1/webhooks",
       ),
+    enabled: canManageWebhooks,
   });
   const scimTokens = useQuery({
     queryKey: ["scim-tokens"],
@@ -76,6 +78,7 @@ export function SettingsPage() {
       api<{ items: Array<{ id: string; event: string; status: string; attempts: number; last_error: string | null; created_at: string }> }>(
         "/v1/webhook-deliveries",
       ),
+    enabled: canManageWebhooks,
   });
 
   const saveOrg = useMutation({
@@ -209,13 +212,13 @@ export function SettingsPage() {
       <PageHeader title="Settings" subtitle="Organization, environments, usage, webhooks, and audit." />
       <ErrorBanner message={error} />
 
-      <div className="tf-grid" style={{ gridTemplateColumns: "1fr 1fr" }}>
+      <div className="tf-grid" style={{ gridTemplateColumns: "1fr 1fr", alignItems: "start" }}>
         <Card>
           <h2 style={{ margin: 0, fontSize: 18 }}>Organization</h2>
-          <div className="tf-field" style={{ marginTop: 12 }}>
+          <label className="tf-field" style={{ marginTop: 12 }}>
             Workspace name
             <input className="tf-input" value={name} onChange={(event) => setName(event.target.value)} />
-          </div>
+          </label>
           <div className="tf-actions" style={{ marginTop: 12 }}>
             <Button variant="primary" onClick={() => saveOrg.mutate()} disabled={saveOrg.isPending || !name.trim()}>
               {saveOrg.isPending ? "Saving…" : "Save"}
@@ -241,6 +244,7 @@ export function SettingsPage() {
             <div className="tf-actions" style={{ marginTop: 14 }}>
               <input
                 className="tf-input"
+                aria-label="New environment name"
                 style={{ maxWidth: 200 }}
                 placeholder="Staging"
                 value={envName}
@@ -257,7 +261,7 @@ export function SettingsPage() {
         </Card>
       </div>
 
-      <div className="tf-grid" style={{ gridTemplateColumns: "1fr 1fr", marginTop: 16 }}>
+      <div className="tf-grid" style={{ gridTemplateColumns: "1fr 1fr", marginTop: 16, alignItems: "start" }}>
         <Card>
           <h2 style={{ margin: 0, fontSize: 18 }}>Usage</h2>
           {usage.data ? (
@@ -391,7 +395,7 @@ export function SettingsPage() {
           </Button>
         </div>
         {me.role === "owner" ? (
-          <div style={{ marginTop: 18, borderTop: "1px solid var(--tf-border)", paddingTop: 14 }}>
+          <div style={{ marginTop: 18, borderTop: "1px solid var(--tf-line)", paddingTop: 14 }}>
             {me.org.deletion_scheduled_for ? (
               <>
                 <p className="tf-muted">
@@ -412,6 +416,7 @@ export function SettingsPage() {
                 <div className="tf-actions">
                   <input
                     className="tf-input"
+                    aria-label={`Type the workspace name "${me.org.name}" to confirm deletion`}
                     style={{ maxWidth: 220 }}
                     placeholder={`Type "${me.org.name}"`}
                     value={confirmDelete}
@@ -476,6 +481,7 @@ export function SettingsPage() {
         </Card>
       ) : null}
 
+      {canManageWebhooks ? (
       <Card style={{ marginTop: 16 }}>
         <div className="tf-actions" style={{ justifyContent: "space-between" }}>
           <h2 style={{ margin: 0, fontSize: 18 }}>Webhooks</h2>
@@ -489,6 +495,7 @@ export function SettingsPage() {
         <div className="tf-actions">
           <input
             className="tf-input"
+            aria-label="Webhook endpoint URL"
             style={{ maxWidth: 380 }}
             placeholder="https://example.com/tessera/webhook"
             value={webhookUrl}
@@ -543,6 +550,7 @@ export function SettingsPage() {
           </>
         ) : null}
       </Card>
+      ) : null}
     </>
   );
 }

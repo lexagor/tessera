@@ -49,6 +49,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [mode, setMode] = useState<DesignMode>(readMode);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const meQuery = useQuery({ queryKey: ["me"], queryFn: getMe, retry: false });
   const [environmentId, setEnvironmentIdState] = useState(
     () => localStorage.getItem("tessera.environment") ?? "",
@@ -61,6 +62,10 @@ export function App() {
   useEffect(() => {
     applyDesign(mode);
   }, [mode]);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname]);
 
   useEffect(() => {
     function isEditable(target: EventTarget | null): boolean {
@@ -170,9 +175,20 @@ export function App() {
       <div className="tf-app">
         <a className="tf-skip-link" href="#main">Skip to content</a>
         <aside className="tf-sidebar">
-          <Link to="/" className="tf-brand">Tessera</Link>
+          <div className="tf-sidebar-head">
+            <Link to="/" className="tf-brand">Tessera</Link>
+            <button
+              type="button"
+              className="tf-nav-toggle"
+              aria-expanded={mobileNavOpen}
+              aria-controls="tf-primary-nav"
+              onClick={() => setMobileNavOpen((open) => !open)}
+            >
+              {mobileNavOpen ? "Close" : "Menu"}
+            </button>
+          </div>
           <p className="tf-tagline">Proof of action for AI agents</p>
-          <nav className="tf-nav" aria-label="Primary">
+          <nav id="tf-primary-nav" className={`tf-nav${mobileNavOpen ? " open" : ""}`} aria-label="Primary">
             <NavLink to="/" end>Overview</NavLink>
             <NavLink to="/quickstart">Quickstart</NavLink>
             <NavLink to="/analytics">Analytics</NavLink>
@@ -192,8 +208,7 @@ export function App() {
             <div>{workspace.me.org.name}</div>
             <div className="tf-muted" style={{ marginTop: 4 }}>{workspace.me.role} · {workspace.me.org.plan}</div>
             <button
-              className="tf-btn ghost"
-              style={{ marginTop: 10, width: "100%" }}
+              className="tf-btn ghost tf-signout-btn"
               onClick={async () => {
                 const result = await logout();
                 window.location.href = result.logoutUrl ?? "/";
@@ -206,10 +221,10 @@ export function App() {
         <main className="tf-main" id="main" tabIndex={-1}>
           <header className="tf-topbar">
             <div className="tf-org">
-              <span>Environment</span>
+              <label htmlFor="tf-environment-select">Environment</label>
               <select
-                className="tf-select"
-                style={{ width: 220 }}
+                id="tf-environment-select"
+                className="tf-select tf-env-select"
                 value={workspace.environmentId}
                 onChange={(event) => workspace.setEnvironmentId(event.target.value)}
               >
@@ -221,10 +236,11 @@ export function App() {
               </select>
             </div>
             <div className="tf-topbar-right">
-              <button className="tf-search-trigger" onClick={() => setPaletteOpen(true)} aria-label="Open command palette">
+              <button className="tf-search-trigger" onClick={() => setPaletteOpen(true)}>
                 <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="m12.5 12.5 4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
                 <span>Search</span>
-                <kbd>⌘K</kbd>
+                <kbd aria-hidden="true">⌘K</kbd>
+                <span className="tf-sr-only"> — open command palette</span>
               </button>
               <NotificationCenter />
               <button

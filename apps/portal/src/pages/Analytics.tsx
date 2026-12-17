@@ -189,7 +189,7 @@ export function AnalyticsPage() {
                 question="Where is the blast radius concentrated?"
                 aside={<Badge tone="muted">{totals.agents} agents</Badge>}
               />
-              <div className="tf-risk-bar" aria-label="Risk distribution by action">
+              <div className="tf-risk-bar" role="img" aria-label="Risk distribution by action">
                 {riskOrder().map((level) => (
                   <span
                     key={level}

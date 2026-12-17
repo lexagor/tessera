@@ -13,6 +13,7 @@ export function ReadinessRing({ score, size = 132 }: { score: number; size?: num
   return (
     <div
       className="tf-readiness-ring"
+      role="img"
       style={{
         width: size,
         height: size,

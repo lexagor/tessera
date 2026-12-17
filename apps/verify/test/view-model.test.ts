@@ -99,7 +99,7 @@ test("tampering one signed field invalidates the receipt", () => {
     fixture.domain,
     fixture.expectedSigner,
   );
-  assert.equal(result.valid, true);
+  assert.equal(result.valid, false);
   assert.equal(result.matchesExpected, false);
 });
 

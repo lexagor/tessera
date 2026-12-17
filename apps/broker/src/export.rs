@@ -144,6 +144,9 @@ pub struct TenantExportManifest {
 impl TenantExportBundle {
     /// Verify every agent sub-bundle and the aggregate manifest over them.
     pub fn verify(&self) -> Result<bool, BrokerError> {
+        if self.manifest.version != EXPORT_VERSION {
+            return Ok(false);
+        }
         if self.agents.len() as u64 != self.manifest.agent_count {
             return Ok(false);
         }
@@ -371,6 +374,9 @@ impl ExportBundle {
     /// Verify the manifest signature and every receipt's linkage + signature digest.
     /// Returns the recovered signer address when the bundle is internally consistent.
     pub fn verify(&self) -> Result<bool, BrokerError> {
+        if self.manifest.version != EXPORT_VERSION {
+            return Ok(false);
+        }
         if self.receipts.len() as u64 != self.manifest.receipt_count {
             return Ok(false);
         }
@@ -381,7 +387,30 @@ impl ExportBundle {
                 (from, Some(_)) if from > 0 => true,
                 _ => false,
             };
-            return Ok(shape_ok && self.manifest.head.is_none());
+            if !shape_ok || self.manifest.head.is_some() {
+                return Ok(false);
+            }
+            // Even an empty page is a signed manifest: never accept it without verifying the
+            // signature and the empty-tree Merkle root.
+            let empty_root = crate::merkle::MerkleTree::new(Vec::new()).root();
+            if self.manifest.merkle_root != format!("0x{}", hex::encode(empty_root)) {
+                return Ok(false);
+            }
+            if !verify_manifest(&self.manifest)? {
+                return Ok(false);
+            }
+            return match (
+                &self.manifest.tenant_signer,
+                &self.manifest.tenant_signature,
+            ) {
+                (None, None) => Ok(true),
+                (Some(expected), Some(signature)) => {
+                    let digest = manifest_digest(&self.manifest)?;
+                    let recovered = crate::receipt::recover_hash(&digest, signature)?;
+                    Ok(recovered.eq_ignore_ascii_case(expected))
+                }
+                _ => Ok(false),
+            };
         }
         // Linkage: each receipt's `prev` must match the previous receipt's payload hash. A
         // page (from_index > 0) instead starts at the recorded predecessor hash.
@@ -397,6 +426,11 @@ impl ExportBundle {
         }
         for entry in &self.receipts {
             if crate::receipt::validate_v2(&entry.receipt).is_err() {
+                return Ok(false);
+            }
+            if entry.receipt.tenant != self.manifest.tenant
+                || entry.receipt.agent != self.manifest.agent
+            {
                 return Ok(false);
             }
             if entry.receipt.prev != prev {

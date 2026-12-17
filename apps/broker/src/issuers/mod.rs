@@ -172,6 +172,15 @@ pub trait Issuer: Send + Sync {
         Ok(None)
     }
 
+    /// Look up the agent bound to a grant without consuming it (scope check before redemption).
+    async fn peek_grant_agent(
+        &self,
+        _tenant: &str,
+        _grant_id: &str,
+    ) -> Result<Option<String>, BrokerError> {
+        Ok(None)
+    }
+
     /// Bind a broker-held grant to the authorization receipt that issued it.
     async fn bind_grant(
         &self,
@@ -250,6 +259,21 @@ impl IssuerRegistry {
             return Ok(None);
         };
         issuer.peek_grant_resource(tenant, grant_id).await
+    }
+
+    /// Peek at the agent bound to a grant without consuming it.
+    pub async fn grant_agent(
+        &self,
+        tenant: &str,
+        grant_id: &str,
+    ) -> Result<Option<Option<String>>, BrokerError> {
+        let Some(provider) = grant_provider(grant_id) else {
+            return Ok(None);
+        };
+        let Some(issuer) = self.issuers.get(provider) else {
+            return Ok(None);
+        };
+        Ok(Some(issuer.peek_grant_agent(tenant, grant_id).await?))
     }
 
     /// Bind a broker-held grant to its authorization receipt.

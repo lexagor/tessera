@@ -62,18 +62,24 @@ pub async fn tenant_tx<'a>(
 /// Fail production startup when the runtime database role bypasses RLS.
 pub async fn assert_non_superuser(url: &str) -> Result<(), BrokerError> {
     let pool = connect_pool(url, 1)?;
-    let result = sqlx::query("SELECT current_setting('is_superuser') AS is_superuser")
-        .fetch_one(&pool)
-        .await
-        .map_err(map);
+    let result = sqlx::query(
+        "SELECT current_user AS role_name, current_setting('is_superuser') AS is_superuser,
+                COALESCE((SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user), false) AS bypassrls",
+    )
+    .fetch_one(&pool)
+    .await
+    .map_err(map);
     pool.close().await;
     let row = result?;
     let is_superuser: String = row.try_get("is_superuser").unwrap_or_default();
-    if is_superuser == "on" {
-        return Err(BrokerError::Invalid(
-            "DATABASE_URL user is a Postgres superuser; use the non-superuser tessera_app role"
-                .into(),
-        ));
+    let bypassrls: bool = row.try_get("bypassrls").unwrap_or(false);
+    if is_superuser == "on" || bypassrls {
+        let role: String = row
+            .try_get("role_name")
+            .unwrap_or_else(|_| "unknown".into());
+        return Err(BrokerError::Invalid(format!(
+            "DATABASE_URL user '{role}' can bypass RLS (superuser or BYPASSRLS); use the non-superuser tessera_app role"
+        )));
     }
     Ok(())
 }

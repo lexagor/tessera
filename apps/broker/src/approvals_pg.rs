@@ -306,6 +306,22 @@ impl ApprovalStore for PostgresApprovals {
         tx.commit().await.map_err(map)?;
         rows.iter().map(to_request).collect()
     }
+
+    async fn prune_before(
+        &self,
+        cutoff: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, BrokerError> {
+        let result = sqlx::query(
+            "DELETE FROM approval_requests
+              WHERE status <> 'pending'
+                AND COALESCE(decided_at, expires_at) < $1",
+        )
+        .bind(cutoff)
+        .execute(&self.pool)
+        .await
+        .map_err(map)?;
+        Ok(result.rows_affected())
+    }
 }
 
 fn parse_time(value: &str) -> Result<chrono::DateTime<chrono::Utc>, BrokerError> {

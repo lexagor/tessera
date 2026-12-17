@@ -27,14 +27,38 @@ cleanup() {
 }
 trap cleanup EXIT
 
+base="$(basename "$BACKUP_FILE")"
+stamp="${base#tessera-backup-}"
+stamp="${stamp%.tar.gz.enc}"
+sums="$(dirname "$BACKUP_FILE")/SHA256SUMS-$stamp"
+if [ -f "$sums" ]; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$(dirname "$BACKUP_FILE")" && sha256sum -c "SHA256SUMS-$stamp") >/dev/null
+  else
+    (cd "$(dirname "$BACKUP_FILE")" && shasum -a 256 -c "SHA256SUMS-$stamp") >/dev/null
+  fi
+fi
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
   -pass env:BACKUP_ENCRYPTION_PASSPHRASE -in "$BACKUP_FILE" -out "$TMP/bundle.tar.gz"
-tar -xzf "$TMP/bundle.tar.gz" -C "$TMP"
+tar -tzf "$TMP/bundle.tar.gz" >/dev/null
+if tar -tzf "$TMP/bundle.tar.gz" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+  echo "refusing bundle with absolute or parent-traversal paths" >&2
+  exit 1
+fi
+tar --no-same-owner --no-same-permissions -xzf "$TMP/bundle.tar.gz" -C "$TMP"
 DUMP="$(find "$TMP" -maxdepth 1 -name 'postgres-*.dump' | head -1)"
 EVIDENCE="$(find "$TMP" -maxdepth 1 -name 'evidence-*.tar.gz' | head -1)"
 [ -n "$DUMP" ] || { echo "no postgres dump in bundle" >&2; exit 1; }
 [ -n "$EVIDENCE" ] || { echo "no evidence archive in bundle" >&2; exit 1; }
 tar -tzf "$EVIDENCE" >/dev/null
+if ! tar -tzf "$EVIDENCE" | grep -q .; then
+  echo "evidence archive is empty" >&2
+  exit 1
+fi
+if tar -tzf "$EVIDENCE" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+  echo "evidence archive contains unsafe paths" >&2
+  exit 1
+fi
 
 docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" "$POSTGRES_CONTAINER" \
   psql -U "${POSTGRES_USER:-tessera}" -d postgres -c "CREATE DATABASE $DB" >/dev/null

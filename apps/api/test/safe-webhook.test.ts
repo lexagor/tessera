@@ -46,6 +46,12 @@ test("private and reserved addresses are rejected", () => {
     "fc00::1",
     "::ffff:127.0.0.1",
     "::ffff:7f00:1",
+    "::ffff:0:7f00:1",
+    "::ffff:0:169.254.169.254",
+    "64:ff9b::7f00:1",
+    "2002:7f00:1::",
+    "2001::1",
+    "fec0::1",
   ]) {
     assert.equal(isPrivateAddress(address), true, address);
   }

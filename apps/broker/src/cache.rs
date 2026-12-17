@@ -24,6 +24,11 @@ pub trait Cache: Send + Sync {
     ) -> Result<bool, BrokerError>;
     async fn delete(&self, key: &str) -> Result<(), BrokerError>;
     async fn clear(&self) -> Result<(), BrokerError>;
+    /// Remove every entry whose key starts with `prefix`. Used for targeted invalidation
+    /// (e.g. cached API keys) without wiping unrelated entries such as replay markers.
+    async fn clear_prefix(&self, _prefix: &str) -> Result<(), BrokerError> {
+        Ok(())
+    }
 }
 
 const DEFAULT_MAX_ENTRIES: usize = 10_000;
@@ -144,6 +149,14 @@ impl Cache for MemoryCache {
             .clear();
         Ok(())
     }
+
+    async fn clear_prefix(&self, prefix: &str) -> Result<(), BrokerError> {
+        self.map
+            .lock()
+            .map_err(|_| BrokerError::Internal("cache poisoned".into()))?
+            .retain(|key, _| !key.starts_with(prefix));
+        Ok(())
+    }
 }
 
 /// Redis-backed cache. `clear` is a no-op (entries expire within `ttl_secs`); callers that
@@ -208,6 +221,32 @@ impl Cache for RedisCache {
     }
 
     async fn clear(&self) -> Result<(), BrokerError> {
+        Ok(())
+    }
+
+    async fn clear_prefix(&self, prefix: &str) -> Result<(), BrokerError> {
+        use redis::AsyncCommands;
+        let mut conn = self.manager.clone();
+        let pattern = format!("{prefix}*");
+        let mut cursor: u64 = 0;
+        loop {
+            let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(&pattern)
+                .arg("COUNT")
+                .arg(200)
+                .query_async(&mut conn)
+                .await
+                .map_err(map)?;
+            if !keys.is_empty() {
+                let _: usize = conn.del(keys).await.map_err(map)?;
+            }
+            if next == 0 {
+                break;
+            }
+            cursor = next;
+        }
         Ok(())
     }
 }

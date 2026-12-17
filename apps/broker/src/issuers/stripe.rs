@@ -47,6 +47,8 @@ const DEFAULT_MAX_GRANTS: usize = 50_000;
 pub trait GrantStore: Send + Sync {
     async fn insert(&self, grant_id: String, grant: StoredGrant) -> Result<(), BrokerError>;
     async fn peek(&self, tenant: &str, grant_id: &str) -> Result<Option<String>, BrokerError>;
+    async fn peek_agent(&self, tenant: &str, grant_id: &str)
+        -> Result<Option<String>, BrokerError>;
     async fn redeem(
         &self,
         tenant: &str,
@@ -125,6 +127,18 @@ impl GrantStore for MemoryGrantStore {
             .get(grant_id)
             .filter(|grant| grant.tenant == tenant && grant.expires_at > Utc::now())
             .map(|grant| grant.resource.clone()))
+    }
+
+    async fn peek_agent(
+        &self,
+        tenant: &str,
+        grant_id: &str,
+    ) -> Result<Option<String>, BrokerError> {
+        let grants = self.lock()?;
+        Ok(grants
+            .get(grant_id)
+            .filter(|grant| grant.tenant == tenant && grant.expires_at > Utc::now())
+            .and_then(|grant| grant.agent_id.clone()))
     }
 
     async fn redeem(
@@ -321,6 +335,25 @@ impl GrantStore for PostgresGrantStore {
         .map_err(map)?;
         tx.commit().await.map_err(map)?;
         Ok(row.map(|row| row.get::<String, _>("resource")))
+    }
+
+    async fn peek_agent(
+        &self,
+        tenant: &str,
+        grant_id: &str,
+    ) -> Result<Option<String>, BrokerError> {
+        let mut tx = crate::db::tenant_tx(&self.pool, tenant).await?;
+        let row = sqlx::query(
+            "SELECT agent_id FROM stripe_grants
+              WHERE grant_id = $1 AND tenant = $2 AND expires_at > now()",
+        )
+        .bind(grant_id)
+        .bind(tenant)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(map)?;
+        tx.commit().await.map_err(map)?;
+        Ok(row.and_then(|row| row.get::<Option<String>, _>("agent_id")))
     }
 
     async fn redeem(
@@ -543,6 +576,14 @@ impl Issuer for StripeIssuer {
         grant_id: &str,
     ) -> Result<Option<String>, BrokerError> {
         self.grants.peek(tenant, grant_id).await
+    }
+
+    async fn peek_grant_agent(
+        &self,
+        tenant: &str,
+        grant_id: &str,
+    ) -> Result<Option<String>, BrokerError> {
+        self.grants.peek_agent(tenant, grant_id).await
     }
 
     /// Release a grant's secret if the tenant and arguments match and it has not expired.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -13,6 +14,31 @@ from .client import TesseraClient
 from .types import AuthorizeInput, EphemeralCredential, ProxyRequest, ProxyResponse, RecordInput
 
 
+
+def _js_number(value: float) -> str:
+    """Format a finite float like ECMAScript Number::toString / JSON.stringify."""
+    if value == 0:
+        return "0"
+    text = repr(value)
+    if "e" not in text and "E" not in text:
+        if text.endswith(".0"):
+            return text[:-2]
+        return text
+    mantissa, exponent = text.lower().split("e", 1)
+    exp = int(exponent)
+    absolute = abs(value)
+    if 1e-6 <= absolute < 1e21:
+        # Expand to plain decimal notation in the range where JS avoids exponents.
+        from decimal import Decimal
+        rendered = format(Decimal(text), "f")
+        if "." in rendered:
+            rendered = rendered.rstrip("0").rstrip(".")
+        return rendered
+    if mantissa.endswith(".0"):
+        mantissa = mantissa[:-2]
+    sign = "+" if exp >= 0 else "-"
+    return f"{mantissa}e{sign}{abs(exp)}"
+
 def canonicalize(value: Any) -> str:
     """Deterministic JSON matching the TypeScript/Rust canonical form."""
     if value is None:
@@ -22,9 +48,9 @@ def canonicalize(value: Any) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
-        if value.is_integer():
-            return str(int(value))
-        return json.dumps(value, allow_nan=False, separators=(",", ":"))
+        if not math.isfinite(value):
+            raise ValueError("non-finite numbers are not canonical JSON")
+        return _js_number(value)
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     if isinstance(value, list):

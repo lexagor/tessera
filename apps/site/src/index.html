@@ -78,8 +78,8 @@
         </div>
 
         <details class="mobile-nav">
-          <summary aria-label="Open menu">Menu</summary>
-          <div class="mobile-panel">
+          <summary aria-label="Open menu" aria-controls="mobile-menu" aria-expanded="false">Menu</summary>
+          <div class="mobile-panel" id="mobile-menu">
             <a href="#product">Product</a>
             <a href="#how-it-works">How it works</a>
             <a href="#security">Security</a>
@@ -409,5 +409,6 @@ if (call.decision === "allow") {
         </div>
       </div>
     </footer>
+    <script src="/site.js" defer></script>
   </body>
 </html>

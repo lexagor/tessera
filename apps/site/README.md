@@ -40,6 +40,8 @@ pnpm build
 - `src/index.html` — main page
 - `src/landing.css` — main-page CSS
 - `src/styles.css` — docs layout/CSS
+- `src/site.js` — mobile navigation dismissal/aria state for the landing page
+- `src/doc-search.js` — docs search filtering, count, and `/` / Escape shortcuts
 - `src/og.html` — source for the 1200×630 OG image
 - `src/icon.html` — source for the 180×180 apple-touch icon
 - `public/` — favicon, manifest, generated PNG assets

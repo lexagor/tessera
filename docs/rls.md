@@ -27,8 +27,10 @@ docker compose -f infra/docker/docker-compose.yml \
 ```
 
 This applies `ENABLE` + `FORCE ROW LEVEL SECURITY` and a `tenant_isolation` policy to every
-tenant table (`receipt_chain`, `policies`, `policy_versions`, `stripe_grants`, `telemetry_*`, `revocations`, `api_keys`,
-`anchors`, `anchor_targets`).
+tenant table (`receipt_chain` and its partitions, `policies`, `policy_versions`, `stripe_grants`,
+`telemetry_*`, `revocations`, `api_keys`, `anchors`, `anchor_targets`, `approval_requests`,
+`provider_attestation_endpoints`, `provider_attestation_events`, `key_events`, `tool_pins`,
+`chain_checkpoints`, `alert_acks`, `alert_targets`, `remediation_policies`).
 
 ## How it works
 

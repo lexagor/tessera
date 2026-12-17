@@ -96,6 +96,7 @@ export function TeamPage() {
           <div className="tf-actions">
             <input
               className="tf-input"
+              aria-label="Teammate email"
               style={{ maxWidth: 320 }}
               placeholder="teammate@company.com"
               value={email}
@@ -103,6 +104,7 @@ export function TeamPage() {
             />
             <select
               className="tf-select"
+              aria-label="Invite role"
               style={{ maxWidth: 150 }}
               value={role}
               onChange={(event) => setRole(event.target.value)}

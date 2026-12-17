@@ -62,6 +62,7 @@ export function encryptSecret(plaintext: string): string {
 }
 
 export function decryptSecret(stored: string): string {
+  if (!stored.startsWith("v1:")) throw new Error("unsupported encrypted secret version");
   const [, iv, tag, ciphertext] = stored.split(":");
   if (!iv || !tag || !ciphertext) throw new Error("invalid encrypted secret");
   const decipher = createDecipheriv(

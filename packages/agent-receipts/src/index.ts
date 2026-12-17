@@ -105,11 +105,13 @@ function actionType(tool: string): string {
   }
   if (tool.includes("email")) return "communication.email.send";
   if (tool.includes("delete")) return "data.api.delete";
-  if (tool.includes("read") || tool.includes("list") || tool.includes("get")) {
-    return "data.api.read";
-  }
+  // Check write verbs before read/list/get: many write tool names contain "read" or "get"
+  // as substrings (e.g. `threads.create`, `budget.update`).
   if (tool.includes("write") || tool.includes("create") || tool.includes("update")) {
     return "data.api.write";
+  }
+  if (tool.includes("read") || tool.includes("list") || tool.includes("get")) {
+    return "data.api.read";
   }
   return "unknown";
 }
@@ -159,7 +161,7 @@ export function buildAgentReceipt(
   const expiresAt = new Date(
     Date.parse(issuedAt) + authorization.grant.ttlS * 1000,
   ).toISOString();
-  const nativePrevious = authorization.prev ?? null;
+  const nativePrevious = receipt.prev ?? null;
   const chainId = `${tenant}:${receipt.agent}`;
   return {
     "@context": [
@@ -237,6 +239,16 @@ export function buildAgentReceipt(
 export function canonicalAgentReceipt(credential: AgentReceiptCredential): string {
   const unsigned = { ...credential, proof: undefined };
   return canonicalize(unsigned);
+}
+
+/**
+ * Canonical bytes covered by an RFC 3161 timestamp: the credential before the timestamp
+ * itself is attached, so the TSA imprint matches the final signed credential's base fields.
+ */
+export function canonicalAgentReceiptForTimestamp(credential: AgentReceiptCredential): string {
+  const clone = structuredClone(credential);
+  delete (clone.credentialSubject.action as { trusted_timestamp?: string }).trusted_timestamp;
+  return canonicalAgentReceipt(clone);
 }
 
 export function signAgentReceipt(

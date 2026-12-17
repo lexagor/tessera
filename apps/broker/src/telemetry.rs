@@ -63,9 +63,47 @@ pub fn looks_sensitive(value: &str) -> bool {
             .all(|c| c.is_ascii_digit() || " -".contains(c))
 }
 
+/// Field names whose values are personal or credential-like by nature. Redacting by field
+/// name closes the gap where a short human value (e.g. `customer_name: "Alice"`) does not
+/// match a value-pattern heuristic.
+fn sensitive_field_name(field: &str) -> bool {
+    const TOKENS: [&str; 27] = [
+        "email",
+        "mail",
+        "name",
+        "phone",
+        "mobile",
+        "address",
+        "street",
+        "zip",
+        "postal",
+        "ssn",
+        "social",
+        "passport",
+        "iban",
+        "account",
+        "card",
+        "cvv",
+        "cvc",
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "apikey",
+        "authorization",
+        "cookie",
+        "session",
+        "dob",
+        "birth",
+    ];
+    field
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| TOKENS.contains(&token.to_ascii_lowercase().as_str()))
+}
+
 /// Value recorded for a string field: redacted when it looks sensitive.
-fn recorded_text(value: &str) -> String {
-    if looks_sensitive(value) {
+fn recorded_text(field: &str, value: &str) -> String {
+    if sensitive_field_name(field) || looks_sensitive(value) {
         REDACTED.to_string()
     } else {
         value.to_string()
@@ -142,19 +180,25 @@ fn collect(map: &serde_json::Map<String, Value>, prefix: &str, out: &mut Vec<Obs
         match value {
             Value::Object(inner) => collect(inner, &field, out),
             Value::Number(n) => {
-                if let Some(f) = n.as_f64() {
-                    out.push(ObservedField::Number { field, value: f });
+                if !sensitive_field_name(&field) {
+                    if let Some(f) = n.as_f64() {
+                        out.push(ObservedField::Number { field, value: f });
+                    }
                 }
             }
             Value::String(s) if s.chars().count() <= ALLOWLIST_MAX_LEN => {
                 out.push(ObservedField::Text {
-                    field,
-                    value: recorded_text(s),
+                    field: field.clone(),
+                    value: recorded_text(&field, s),
                 });
             }
             Value::Bool(b) => out.push(ObservedField::Text {
-                field,
-                value: b.to_string(),
+                field: field.clone(),
+                value: if sensitive_field_name(&field) {
+                    REDACTED.to_string()
+                } else {
+                    b.to_string()
+                },
             }),
             _ => {}
         }
@@ -468,7 +512,7 @@ mod tests {
         let store = MemoryTelemetryStore::new();
         for i in 0..(MAX_TEXT_VALUES + 20) {
             let mut fields = Vec::new();
-            observe_fields(&json!({ "session": format!("s{i}") }), &mut fields);
+            observe_fields(&json!({ "region": format!("r{i}") }), &mut fields);
             store
                 .record(&Observation {
                     tenant: "acme".into(),
@@ -479,9 +523,9 @@ mod tests {
                 .unwrap();
         }
         let stats = store.stats("acme").await.unwrap();
-        let session = stats.iter().find(|s| s.field == "session").unwrap();
+        let region = stats.iter().find(|s| s.field == "region").unwrap();
         assert_eq!(
-            session.values.len(),
+            region.values.len(),
             MAX_TEXT_VALUES,
             "distinct values are bounded"
         );
@@ -554,6 +598,27 @@ mod tests {
         // Ordinary enum-like values are preserved for policy proposals.
         assert_eq!(by_field("currency"), "usd");
         assert_eq!(by_field("status"), "refund");
+
+        // Field-name based redaction catches short human values.
+        let args = serde_json::json!({
+            "customer_name": "Alice",
+            "user": { "email": "bob@example.com" },
+            "account_number": 123456789012i64
+        });
+        let mut fields = Vec::new();
+        observe_fields(&args, &mut fields);
+        assert!(fields.iter().any(|field| matches!(
+            field,
+            ObservedField::Text { field, value } if field == "customer_name" && value == REDACTED
+        )));
+        assert!(fields.iter().any(|field| matches!(
+            field,
+            ObservedField::Text { field, value } if field == "user.email" && value == REDACTED
+        )));
+        assert!(!fields.iter().any(|field| matches!(
+            field,
+            ObservedField::Number { field, .. } if field == "account_number"
+        )));
     }
 
     #[test]

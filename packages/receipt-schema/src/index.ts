@@ -154,18 +154,33 @@ export interface ReceiptV2 extends Omit<Receipt, "v"> {
 
 export type AnyReceipt = Receipt | ReceiptV2;
 
-/** EIP-712 domain for receipt signing. */
+/**
+ * EIP-712 domain for receipt signing. v2 receipts sign under version "2"; legacy v1
+ * receipts sign under version "1". Use `receiptDomain(receipt.v)` to pick the right one.
+ */
 export const RECEIPT_DOMAIN = {
+  name: "TesseraReceipt",
+  version: "2",
+} as const;
+
+export const RECEIPT_DOMAIN_V1 = {
   name: "TesseraReceipt",
   version: "1",
 } as const;
 
-/** EIP-712 struct definition for the compact signed digest. */
+export function receiptDomain(version: 1 | 2) {
+  return version === 2 ? RECEIPT_DOMAIN : RECEIPT_DOMAIN_V1;
+}
+
+/**
+ * EIP-712 struct definition for the compact signed digest. The second field is
+ * `keccak256(utf8(receipt.agent))` (a string hash), not an address.
+ */
 export const RECEIPT_TYPES = {
   Receipt: [
     { name: "payloadHash", type: "bytes32" },
     { name: "prev", type: "bytes32" },
-    { name: "agent", type: "address" },
+    { name: "agentIdHash", type: "bytes32" },
     { name: "nonce", type: "bytes32" },
   ],
 } as const;
@@ -252,6 +267,37 @@ export function validateReceipt(receipt: AnyReceipt): string[] {
     }
   }
   if (missingObject) return errors;
+  if (rec.authorization.decision !== "allow" && rec.authorization.decision !== "deny") {
+    errors.push("authorization.decision must be allow or deny");
+  }
+  if (
+    typeof rec.authorization.anomalyScore !== "number" ||
+    rec.authorization.anomalyScore < 0 ||
+    rec.authorization.anomalyScore > 1
+  ) {
+    errors.push("authorization.anomalyScore must be in [0, 1]");
+  }
+  if (typeof rec.call.tool !== "string" || !rec.call.tool || rec.call.tool.length > 256) {
+    errors.push("call.tool is required (max 256 chars)");
+  }
+  if (!HASH_RE.test(rec.call.argsHash ?? "")) {
+    errors.push("call.argsHash must be a 32-byte hash");
+  }
+  if (rec.call.resultHash !== undefined && rec.call.resultHash !== null && !HASH_RE.test(rec.call.resultHash)) {
+    errors.push("call.resultHash must be a 32-byte hash");
+  }
+  if (rec.call.toolHash !== undefined && rec.call.toolHash !== null && !HASH_RE.test(rec.call.toolHash)) {
+    errors.push("call.toolHash must be a 32-byte hash");
+  }
+  if (!HASH_RE.test(rec.nonce ?? "")) {
+    errors.push("nonce must be a 32-byte hash");
+  }
+  if (rec.prev !== undefined && rec.prev !== null && !HASH_RE.test(rec.prev)) {
+    errors.push("prev must be a 32-byte hash");
+  }
+  if (typeof rec.ts !== "string" || Number.isNaN(Date.parse(rec.ts))) {
+    errors.push("ts must be an RFC 3339 timestamp");
+  }
   if (!HASH_RE.test(rec.intentHash)) {
     errors.push("intentHash must be a 32-byte hash");
   }

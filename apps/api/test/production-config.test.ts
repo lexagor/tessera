@@ -14,6 +14,7 @@ const valid: ProductionConfigInput = {
   OIDC_STATE_SECRET: "s".repeat(32),
   AUTH_DEV_MODE: false,
   COOKIE_SECURE: "1",
+  CONTROL_PLANE_RLS: true,
   ALLOW_PRIVATE_WEBHOOKS: false,
   BROKER_DEMO_ALLOW: false,
   CONTROL_PLANE_ENC_KEY: "ab".repeat(32),
@@ -32,11 +33,13 @@ test("production config rejects dev auth, insecure cookies, and demo broker mode
     ...valid,
     AUTH_DEV_MODE: true,
     COOKIE_SECURE: "0",
+    CONTROL_PLANE_RLS: false,
     BROKER_DEMO_ALLOW: true,
     ALLOW_PRIVATE_WEBHOOKS: true,
   });
   assert.ok(problems.some((problem) => problem.includes("AUTH_DEV_MODE")));
   assert.ok(problems.some((problem) => problem.includes("COOKIE_SECURE")));
+  assert.ok(problems.some((problem) => problem.includes("CONTROL_PLANE_RLS")));
   assert.ok(problems.some((problem) => problem.includes("BROKER_DEMO_ALLOW")));
   assert.ok(problems.some((problem) => problem.includes("ALLOW_PRIVATE_WEBHOOKS")));
 });

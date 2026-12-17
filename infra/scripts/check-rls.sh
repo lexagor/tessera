@@ -11,7 +11,7 @@ set -eu
 
 # Tables the broker creates on every migrated deployment. A missing one is a failure: it means
 # the schema is behind the code, and a later migration could add it without a policy.
-REQUIRED="receipt_chain policies policy_versions telemetry_calls telemetry_fields revocations api_keys anchors anchor_targets approval_requests provider_attestation_endpoints provider_attestation_events"
+REQUIRED="receipt_chain policies policy_versions telemetry_calls telemetry_fields revocations api_keys anchors anchor_targets approval_requests provider_attestation_endpoints provider_attestation_events key_events tool_pins chain_checkpoints alert_acks alert_targets remediation_policies"
 # Optional: only present when broker-held Stripe grants are configured.
 OPTIONAL="stripe_grants"
 TABLES="$REQUIRED $OPTIONAL"

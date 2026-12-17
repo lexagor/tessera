@@ -148,12 +148,18 @@ export function OverviewPage() {
   const actionsLast14 = chartDays.reduce((sum, day) => sum + day.actions, 0);
   const deniedCount = items.filter((item) => item.decision === "deny").length;
   const failedCount = items.filter((item) => item.outcomeStatus === "failure").length;
-  const verifiedCount = items.filter((item) => item.verified === true).length;
   const completedCount = items.filter(
     (item) =>
       item.outcomeStatus === "success" ||
       item.outcomeStatus === "failure" ||
       item.outcomeStatus === "timeout",
+  ).length;
+  const verifiedCount = items.filter(
+    (item) =>
+      item.verified === true &&
+      (item.outcomeStatus === "success" ||
+        item.outcomeStatus === "failure" ||
+        item.outcomeStatus === "timeout"),
   ).length;
   const attention = items
     .filter((item) => item.decision === "deny" || item.outcomeStatus === "failure")
@@ -252,10 +258,10 @@ export function OverviewPage() {
               here. Every action will be signed, chained, and independently verifiable.
             </p>
             <div style={{ marginTop: 16 }}>
-              <div className="tf-field">
+              <label className="tf-field">
                 Key name
                 <input className="tf-input" value={keyName} onChange={(event) => setKeyName(event.target.value)} />
-              </div>
+              </label>
               <Button
                 variant="primary"
                 style={{ marginTop: 10 }}

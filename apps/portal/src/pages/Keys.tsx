@@ -72,6 +72,7 @@ export function KeysPage() {
         <div className="tf-actions">
           <input
             className="tf-input"
+            aria-label="Key name"
             style={{ maxWidth: 260 }}
             value={name}
             onChange={(event) => setName(event.target.value)}
@@ -105,7 +106,7 @@ export function KeysPage() {
             action={<Button onClick={() => keys.refetch()}>Retry</Button>}
           />
         ) : keys.data?.items.length ? (
-          <div className="tf-table-wrap">
+          <div className="tf-table-wrap" tabIndex={0} role="region" aria-label="Agent keys table">
           <table className="tf-table">
             <thead>
               <tr>
@@ -115,7 +116,7 @@ export function KeysPage() {
                 <th>Last used</th>
                 <th>Authority</th>
                 <th>Status</th>
-                <th />
+                <th><span className="tf-sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>

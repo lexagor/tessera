@@ -455,6 +455,15 @@ fn production_problems_for(cfg: &BrokerConfig, production: bool) -> Vec<String> 
     if cfg.demo_allow {
         problems.push("TESSERA_DEMO_ALLOW must be disabled in production".into());
     }
+    if cfg
+        .database_url
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .is_empty()
+    {
+        problems.push("DATABASE_URL is required in production (durable stores + RLS)".into());
+    }
     if cfg.kms_signer_url.is_none() {
         match cfg.signing_key_hex.as_deref() {
             None => problems

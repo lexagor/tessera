@@ -141,16 +141,18 @@ function nav(currentSlug) {
         }>${escapeHtml(s.title)}</a></li>`,
     )
     .join("");
-  return `<nav class="sidebar"><a class="brand" href="/">${SITE_NAME}</a>
+  return `<nav class="sidebar" aria-label="Documentation"><a class="brand" href="/">${SITE_NAME}</a>
     <p class="tagline">${TAGLINE}</p>
-    <input id="doc-search" class="doc-search" type="search" placeholder="Search docs" aria-label="Search docs" />
+    <div class="doc-search-wrap"><input id="doc-search" class="doc-search" type="search" placeholder="Search docs" aria-label="Search docs" autocomplete="off" /><kbd aria-hidden="true">/</kbd></div>
+    <p class="doc-search-count" role="status" aria-live="polite"></p>
     <ul>${items}</ul>
     <p class="doc-search-empty" hidden>No docs match.</p>
-    <p class="links"><a href="/docs/index.html">Docs home</a></p></nav>`;
+    <p class="links"><a href="/docs/index.html">Docs home</a> · <a href="/proof/">Proofs</a> · <a href="/">Main site</a></p></nav>`;
 }
 
-function page(title, body, slug) {
+function page(title, body, slug, toc = "") {
   const description = `${title} — Tessera documentation.`;
+  const content = toc ? body.replace(/<\/h1>/, (match) => `${match}\n${toc}`) : body;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -176,7 +178,7 @@ function page(title, body, slug) {
 <body class="doc">
 <a class="skip-link" href="#main">Skip to content</a>
 ${nav(slug)}
-<main id="main" class="content">${body}</main>
+<main id="main" class="content">${content}</main>
 <script src="/doc-search.js" defer></script>
 </body>
 </html>`;
@@ -187,6 +189,47 @@ function escapeHtml(s) {
 }
 
 // ── render docs ─────────────────────────────────────────────────────────────
+function wrapTables(html) {
+  return html.replace(/<table>[\s\S]*?<\/table>/g, (table) =>
+    `<div class="table-wrap" role="region" aria-label="Scrollable table" tabindex="0">${table}</div>`,
+  );
+}
+
+function addHeadingIds(html) {
+  const headings = [];
+  const used = new Map();
+  const output = html.replace(/<h([23])>([\s\S]*?)<\/h\1>/g, (match, level, inner) => {
+    const text = inner
+      .replace(/<[^>]+>/g, "")
+      .replace(/&amp;/g, "&")
+      .replace(/&#39;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .trim();
+    let slug = text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "section";
+    const seen = used.get(slug) ?? 0;
+    used.set(slug, seen + 1);
+    if (seen) slug = `${slug}-${seen}`;
+    headings.push({ level: Number(level), text, slug });
+    return `<h${level} id="${slug}">${inner}</h${level}>`;
+  });
+  return { html: output, headings };
+}
+
+function renderToc(headings) {
+  const primary = headings.filter((heading) => heading.level === 2);
+  const items = primary.length >= 2 ? primary : headings;
+  if (items.length < 3) return "";
+  return `<nav class="doc-toc" aria-label="On this page"><p class="doc-toc-label">On this page</p><ul>${items
+    .map((heading) => `<li><a href="#${heading.slug}">${escapeHtml(heading.text)}</a></li>`)
+    .join("")}</ul></nav>`;
+}
+
 const searchIndex = [];
 function stripHtml(html) {
   return html
@@ -198,19 +241,42 @@ function stripHtml(html) {
 }
 for (const { file, slug, title } of sources) {
   const md = readFileSync(file, "utf8");
-  const html = rewriteLinks(marked.parse(md), file);
-  writeFileSync(join(OUT, "docs", `${slug}.html`), page(title, html, slug));
+  const linked = rewriteLinks(marked.parse(md), file);
+  const { html: withIds, headings } = addHeadingIds(linked);
+  const html = wrapTables(withIds);
+  writeFileSync(
+    join(OUT, "docs", `${slug}.html`),
+    page(title, html, slug, renderToc(headings)),
+  );
   searchIndex.push({ slug, title: title.toLowerCase(), text: stripHtml(html).slice(0, 20_000) });
 }
 writeFileSync(join(OUT, "docs-search.json"), JSON.stringify(searchIndex));
 
-const docsIndex = `# Documentation
-
-${sources.map((s) => `- [${escapeHtml(s.title)}](/docs/${s.slug}.html)`).join("\n")}
-`;
+const sourceBySlug = new Map(sources.map((source) => [source.slug, source]));
+const startHere = [
+  "proof-of-action",
+  "security-guarantees",
+  "receipt-spec",
+  "evidence-packs",
+  "architecture",
+  "trust-center",
+  "pricing",
+  "design-partner-program",
+]
+  .map((slug) => sourceBySlug.get(slug))
+  .filter(Boolean);
+const docsIndexHtml = `<p class="doc-index-lede">How Tessera enforces agent actions, binds them to human authority, and produces records a third party can verify offline.</p>
+<h2>Start here</h2>
+<ul class="doc-index-grid">
+${startHere.map((source) => `<li><a href="/docs/${source.slug}.html">${escapeHtml(source.title)}</a></li>`).join("\n")}
+</ul>
+<h2>All documentation</h2>
+<ul class="doc-index-list">
+${sources.map((source) => `<li><a href="/docs/${source.slug}.html">${escapeHtml(source.title)}</a></li>`).join("\n")}
+</ul>`;
 writeFileSync(
   join(OUT, "docs", "index.html"),
-  page("Documentation", marked.parse(docsIndex), "index"),
+  page("Documentation", docsIndexHtml, "index"),
 );
 
 // ── landing + assets ────────────────────────────────────────────────────────
@@ -243,6 +309,7 @@ writeFileSync(join(OUT, "index.html"), renderLanding());
 copyFileSync(join(HERE, "src", "landing.css"), join(OUT, "landing.css"));
 copyFileSync(join(HERE, "src", "styles.css"), join(OUT, "styles.css"));
 copyFileSync(join(HERE, "src", "doc-search.js"), join(OUT, "doc-search.js"));
+copyFileSync(join(HERE, "src", "site.js"), join(OUT, "site.js"));
 if (existsSync(join(HERE, "public"))) {
   cpSync(join(HERE, "public"), OUT, { recursive: true });
 }

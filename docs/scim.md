@@ -37,8 +37,9 @@ Use `Authorization: Bearer scim_...` and `content-type: application/scim+json`.
 ## Role mapping
 
 SCIM `roles[0].value` may be `admin`, `member`, or `viewer`; anything else becomes `member`.
-SCIM cannot create an owner. Deactivating or deleting a user removes their membership; the
-global user identity remains for other workspaces.
+SCIM cannot create an owner. Deactivating or deleting a user removes their membership and
+revokes agent keys delegated to that user; the global user identity remains for other
+workspaces.
 
 ## Groups and roles
 

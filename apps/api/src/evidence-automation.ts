@@ -208,7 +208,7 @@ export async function runDueEvidencePackSchedules(
   const now = options.now ?? new Date();
   const rows = await db()`
     SELECT s.id, s.org_id, s.environment_id, s.cadence, s.frameworks, s.since_days,
-           s.recipients, s.slack_webhook_enc, e.name, e.slug, e.broker_tenant,
+           s.recipients, s.slack_webhook_enc, s.next_run_at, e.name, e.slug, e.broker_tenant,
            e.broker_key_enc, e.broker_key_id, o.name AS org_name
       FROM evidence_pack_schedules s
       JOIN environments e ON e.id = s.environment_id
@@ -222,6 +222,16 @@ export async function runDueEvidencePackSchedules(
   `;
   const created: Array<{ id: string; environmentId: string }> = [];
   for (const row of rows) {
+    const cadence = String(row.cadence ?? "weekly") as EvidenceCadence;
+    const next = new Date(now.getTime() + (CADENCE_MS[cadence] ?? CADENCE_MS.weekly)).toISOString();
+    const claimed = await db()`
+      UPDATE evidence_pack_schedules
+         SET next_run_at = ${next}, updated_at = now()
+       WHERE id = ${row.id as string}
+         AND next_run_at = ${row.next_run_at as string}
+       RETURNING id
+    `;
+    if (!claimed[0]) continue;
     const environment = {
       id: String(row.environment_id),
       org_id: String(row.org_id),
@@ -248,9 +258,6 @@ export async function runDueEvidencePackSchedules(
     } catch (error) {
       console.error("scheduled evidence pack failed", error);
     }
-    const cadence = String(row.cadence ?? "weekly") as EvidenceCadence;
-    const next = new Date(now.getTime() + (CADENCE_MS[cadence] ?? CADENCE_MS.weekly)).toISOString();
-    await db()`UPDATE evidence_pack_schedules SET next_run_at = ${next}, updated_at = now() WHERE id = ${row.id as string}`;
   }
   return { created };
 }

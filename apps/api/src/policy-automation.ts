@@ -26,13 +26,15 @@ export async function runScheduledPolicyChanges(now = new Date()): Promise<{ app
       | (Environment & { broker_key_enc: string | null; broker_key_id: string | null })
       | undefined;
     if (!environment) continue;
+    const claimed = await db()`
+      UPDATE policy_change_requests
+         SET status = 'approved', decided_at = COALESCE(decided_at, now())
+       WHERE id = ${row.id as string} AND status = 'scheduled'
+       RETURNING id
+    `;
+    if (!claimed[0]) continue;
     try {
       await broker.putPolicy(environment, String(row.policy_id), row.proposed_policy);
-      await db()`
-        UPDATE policy_change_requests
-           SET status = 'approved', decided_at = COALESCE(decided_at, now())
-         WHERE id = ${row.id as string} AND status = 'scheduled'
-      `;
       await audit({
         orgId: String(row.org_id),
         actorType: "system",
@@ -48,6 +50,10 @@ export async function runScheduledPolicyChanges(now = new Date()): Promise<{ app
       });
       applied.push(String(row.id));
     } catch (error) {
+      await db()`
+        UPDATE policy_change_requests SET status = 'scheduled'
+         WHERE id = ${row.id as string} AND status = 'approved'
+      `.catch(() => {});
       console.error("scheduled policy activation failed", error);
     }
   }

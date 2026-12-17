@@ -109,12 +109,14 @@ and shown on the agent profile in the portal.
 - Quorum votes in `approval_votes` are deleted once a hold is decided, or when the broker returns
   a terminal refusal (expired/already decided/missing). Votes older than 24 hours are swept by
   the escalation worker.
-- Approval notifications can include Slack and Microsoft Teams incoming webhooks. Messages carry
-  signed, short-lived approve/reject links (`GET/POST /v1/approvals/action/{token}`); email
-  links are bound to the recipient's workspace owner/admin membership. Slack interactivity is
-  also supported at `POST /v1/integrations/slack/interactions` (verified with
-  `SLACK_SIGNING_SECRET` and mapped to a workspace approver through `SLACK_BOT_TOKEN`), and
-  `POST /v1/integrations/teams/actions` accepts a signed token when `TEAMS_ACTION_SECRET` is set.
+- Approval notifications can include Slack and Microsoft Teams incoming webhooks. Chat messages
+  link to the signed-in Tessera approval queue; email notifications include signed, short-lived
+  approve/reject links (`GET/POST /v1/approvals/action/{token}`) bound to the recipient's
+  workspace owner/admin membership. Anonymous action links are refused. Slack interactivity is
+  supported at `POST /v1/integrations/slack/interactions` (verified with `SLACK_SIGNING_SECRET`
+  and mapped to a workspace approver through `SLACK_BOT_TOKEN`), and
+  `POST /v1/integrations/teams/actions` accepts a recipient-bound signed token when
+  `TEAMS_ACTION_SECRET` is set.
 - Risk-based step-up (`riskStepUpEnabled` in approval settings) evaluates per-tool metadata risk
   level, argument amount thresholds, first use of a tool by an agent, and hourly agent velocity.
   Matching calls are sent to the broker with a `stepUp` requirement, which creates the same

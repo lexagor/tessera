@@ -44,6 +44,7 @@ const workloadJwk = {
   alg: "RS256",
 };
 const lastAuthorizeBodies: Array<Record<string, any>> = [];
+const mockPolicies = new Set<string>();
 
 const broker = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   const url = new URL(req.url ?? "/", "http://localhost");
@@ -238,7 +239,20 @@ const broker = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     });
   }
   if (url.pathname.startsWith("/v1/policies/")) {
-    return json(res, 200, { id: url.pathname.split("/").pop(), version: 1 });
+    const policyId = decodeURIComponent(url.pathname.split("/").pop() ?? "");
+    if (req.method === "PUT") {
+      mockPolicies.add(policyId);
+      return json(res, 200, { id: policyId, version: 1 });
+    }
+    if (req.method === "DELETE") {
+      mockPolicies.delete(policyId);
+      return json(res, 200, { deleted: true });
+    }
+    if (req.method === "GET") {
+      if (mockPolicies.has(policyId)) return json(res, 200, { id: policyId, version: 1 });
+      return json(res, 404, { error: "policy not found" });
+    }
+    return json(res, 200, { id: policyId, version: 1 });
   }
   if (url.pathname === "/v1/transitions" && req.method === "POST") {
     return json(res, 201, {
@@ -788,6 +802,29 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
     }),
   });
   assert.equal(wrongAgentAuthorize.status, 403);
+  const wrongAgentRecord = await app.request("/v1/record", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-tessera-workload-token": workload.token },
+    body: JSON.stringify({
+      agentId: "other-agent",
+      receiptId: fixture.expectedPayloadHash,
+      resultHash: `0x${"12".repeat(32)}`,
+    }),
+  });
+  assert.equal(wrongAgentRecord.status, 403);
+  await db()`UPDATE actions SET agent_id = 'other-agent' WHERE action_id = ${liveActionId}`;
+  const wrongAgentProxy = await app.request("/v1/proxy", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-tessera-workload-token": workload.token },
+    body: JSON.stringify({
+      grantId: "grant_fixture",
+      argsHash: `0x${"ab".repeat(32)}`,
+      method: "POST",
+      path: "/v1/refunds",
+    }),
+  });
+  assert.equal(wrongAgentProxy.status, 403);
+  await db()`UPDATE actions SET agent_id = 'billing-agent' WHERE action_id = ${liveActionId}`;
   assert.equal(
     (await app.request(`/v1/workload-identities/${workload.id}?environmentId=${environment.id}`, { method: "DELETE", headers: auth })).status,
     200,
@@ -878,6 +915,12 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   assert.equal(policy.status, 200);
   assert.equal((await app.request("/v1/policies", { headers: auth })).status, 200);
   assert.equal((await app.request("/v1/policies/test-policy", { headers: auth })).status, 200);
+  const directUpdate = await app.request("/v1/policies/test-policy", {
+    method: "PUT",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ allow: ["stripe:refunds.create"] }),
+  });
+  assert.equal(directUpdate.status, 409);
   assert.equal((await app.request("/v1/policies/test-policy", { method: "DELETE", headers: auth })).status, 200);
   assert.equal((await app.request("/v1/policies/propose", { headers: auth })).status, 200);
 
@@ -1208,6 +1251,17 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   });
   assert.equal(signedPost.status, 200);
   assert.equal(((await signedPost.json()) as { status: string }).status, "approved");
+  const anonymousToken = createApprovalActionToken({
+    orgId: meBody.org.id,
+    environmentId: environment.id,
+    actionId: "act_held_1",
+    decision: "approve",
+  });
+  const anonymousPost = await app.request(`/v1/approvals/action/${anonymousToken}`, {
+    method: "POST",
+    headers: { accept: "application/json" },
+  });
+  assert.equal(anonymousPost.status, 403);
   const slackBad = await app.request("/v1/integrations/slack/interactions", {
     method: "POST",
     headers: { "content-type": "application/json", "x-slack-request-timestamp": String(Math.floor(Date.now() / 1000)), "x-slack-signature": "v0=bad" },

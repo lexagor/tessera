@@ -255,8 +255,6 @@ function signedActionUrl(input: {
 function slackPayload(input: {
   prefix: string;
   payload: { tool: string; agentId: string; reason: string; expiresAt: string; actionId: string };
-  approveUrl: string;
-  rejectUrl: string;
   portalUrl: string;
 }): Record<string, unknown> {
   const text = `${input.prefix}: ${input.payload.agentId} is waiting for human approval to call ${input.payload.tool}. Reason: ${input.payload.reason}. Expires: ${input.payload.expiresAt}.`;
@@ -275,21 +273,8 @@ function slackPayload(input: {
         elements: [
           {
             type: "button",
-            text: { type: "plain_text", text: "Approve" },
+            text: { type: "plain_text", text: "Review and decide in Tessera" },
             style: "primary",
-            url: input.approveUrl,
-            action_id: "tessera_approve",
-          },
-          {
-            type: "button",
-            text: { type: "plain_text", text: "Reject" },
-            style: "danger",
-            url: input.rejectUrl,
-            action_id: "tessera_reject",
-          },
-          {
-            type: "button",
-            text: { type: "plain_text", text: "Open in Tessera" },
             url: input.portalUrl,
             action_id: "tessera_open",
           },
@@ -302,8 +287,6 @@ function slackPayload(input: {
 function teamsPayload(input: {
   prefix: string;
   payload: { tool: string; agentId: string; reason: string; expiresAt: string };
-  approveUrl: string;
-  rejectUrl: string;
   portalUrl: string;
 }): Record<string, unknown> {
   return {
@@ -328,9 +311,7 @@ function teamsPayload(input: {
             ] },
           ],
           actions: [
-            { type: "Action.OpenUrl", title: "Approve", url: input.approveUrl },
-            { type: "Action.OpenUrl", title: "Reject", url: input.rejectUrl },
-            { type: "Action.OpenUrl", title: "Open in Tessera", url: input.portalUrl },
+            { type: "Action.OpenUrl", title: "Review and decide in Tessera", url: input.portalUrl },
           ],
         },
       },
@@ -399,20 +380,6 @@ export async function recordApprovalNotification(input: {
       : undefined;
   const base = actionBaseUrl();
   const portalUrl = `${base}/approvals?hold=${encodeURIComponent(actionId)}`;
-  const chatApprove = signedActionUrl({
-    orgId: input.orgId,
-    environmentId: input.environment.id,
-    actionId,
-    decision: "approve",
-    expiresAt: validExpiresAt,
-  });
-  const chatReject = signedActionUrl({
-    orgId: input.orgId,
-    environmentId: input.environment.id,
-    actionId,
-    decision: "reject",
-    expiresAt: validExpiresAt,
-  });
   const prefix =
     input.level === "escalated"
       ? "Escalated"
@@ -428,8 +395,6 @@ export async function recordApprovalNotification(input: {
         slackPayload({
           prefix,
           payload,
-          approveUrl: chatApprove.url,
-          rejectUrl: chatReject.url,
           portalUrl,
         }),
       ),
@@ -443,8 +408,6 @@ export async function recordApprovalNotification(input: {
         teamsPayload({
           prefix,
           payload,
-          approveUrl: chatApprove.url,
-          rejectUrl: chatReject.url,
           portalUrl,
         }),
       ),

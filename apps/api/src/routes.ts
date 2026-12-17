@@ -417,6 +417,11 @@ routes.post("/v1/public/evidence/:token/acceptance", async (c) => {
       reviewerEmail,
       reviewerOrganization: body.data.reviewerOrganization?.trim() || null,
       note: body.data.note?.trim() || null,
+      checklist: (body.data.checklist ?? []).map((item) => ({
+        id: item.id,
+        label: item.label,
+        checked: item.checked,
+      })),
       createdAt,
     }),
   );
@@ -1438,8 +1443,14 @@ routes.post("/v1/authorize", async (c) => {
         };
       }
     }
-  } catch (error) {
-    console.error("risk step-up evaluation failed", error);
+  } catch {
+    // Fail closed: if risk step-up settings/evaluation cannot be read, do not issue a grant.
+    return fail(
+      c,
+      503,
+      "risk_step_up_unavailable",
+      "Risk evaluation is unavailable; the action was not authorized",
+    );
   }
   const idempotencyKey = c.req.header("idempotency-key");
   try {
@@ -1473,6 +1484,10 @@ routes.post("/v1/record", async (c) => {
   if (await environmentFrozen(auth.environment.id)) return frozenError(c);
   const parsed = recordSchema.safeParse(await requestBody(c));
   if (!parsed.success) return fail(c, 400, "invalid_request", "Invalid record payload");
+  const workload = (auth as { workload?: { agentId: string } }).workload;
+  if (workload && parsed.data.agentId !== workload.agentId) {
+    return fail(c, 403, "forbidden", "Workload identity is bound to a different agent");
+  }
   const idempotencyKey = c.req.header("idempotency-key");
   try {
     const response = await broker.record(auth.environment, parsed.data, idempotencyKey);
@@ -1490,10 +1505,37 @@ routes.post("/v1/proxy", async (c) => {
   const auth = await agentContext(c);
   if (!auth) return agentAuthError(c);
   if (await environmentFrozen(auth.environment.id)) return frozenError(c);
+  const workload = (auth as { workload?: { agentId: string } }).workload;
+  const rawProxyBody = await requestBody(c);
+  const proxyBody =
+    rawProxyBody && typeof rawProxyBody === "object" && !Array.isArray(rawProxyBody)
+      ? { ...(rawProxyBody as Record<string, unknown>) }
+      : rawProxyBody;
+  if (workload) {
+    if (!proxyBody || typeof proxyBody !== "object" || Array.isArray(proxyBody)) {
+      return fail(c, 400, "invalid_request", "Invalid proxy request");
+    }
+    const grantId = (proxyBody as Record<string, unknown>).grantId;
+    if (typeof grantId !== "string" || !grantId) {
+      return fail(c, 400, "invalid_request", "grantId is required");
+    }
+    // Workload tokens are bound to one agent; ensure the grant belongs to that agent.
+    const grantRows = await db()`
+      SELECT agent_id FROM actions
+       WHERE org_id = ${auth.environment.org_id}
+         AND environment_id = ${auth.environment.id}
+         AND payload->'authorization'->'credential'->>'issuanceId' = ${grantId}
+       LIMIT 1
+    `;
+    if (!grantRows[0] || String(grantRows[0].agent_id) !== workload.agentId) {
+      return fail(c, 403, "forbidden", "Workload identity is bound to a different agent");
+    }
+    (proxyBody as Record<string, unknown>).agentId = workload.agentId;
+  }
   try {
     const response = (await broker.proxy(
       auth.environment,
-      await requestBody(c),
+      proxyBody,
       c.req.header("idempotency-key"),
     )) as {
       outcomeRecorded?: boolean;
@@ -2544,6 +2586,17 @@ routes.put("/v1/policies/:id", requireRole("owner", "admin"), async (c) => {
   const environment = await currentEnvironment(c, s);
   if (!environment) return fail(c, 404, "not_found", "Create an environment first");
   try {
+    try {
+      await broker.getPolicy(environment, c.req.param("id"));
+      return fail(
+        c,
+        409,
+        "approval_required",
+        "Existing policies must be updated through the change-approval workflow (POST /v1/policy-changes)",
+      );
+    } catch (error) {
+      if (!(error instanceof broker.BrokerError && error.status === 404)) throw error;
+    }
     const result = await broker.putPolicy(environment, c.req.param("id"), await requestBody(c));
     await audit({
       orgId: s.org.id,
@@ -2848,22 +2901,29 @@ routes.post("/v1/policy-changes/:id/approve", requireRole("owner", "admin"), asy
   if (!environment) return fail(c, 404, "not_found", "Environment not found");
   const activateAt = body.data.activateAt ?? (row.activate_at ? new Date(row.activate_at as string).toISOString() : null);
   const scheduled = Boolean(activateAt && new Date(activateAt).getTime() > Date.now() + 1000);
+  const claimed = await db()`
+    UPDATE policy_change_requests
+       SET status = ${scheduled ? "scheduled" : "approved"}, decided_by = ${s.user.id}, decided_at = now(),
+           decision_note = ${body.data.note ?? null}, activate_at = ${activateAt}
+     WHERE id = ${row.id as string} AND org_id = ${s.org.id} AND status = 'pending'
+     RETURNING id
+  `;
+  if (!claimed[0]) return fail(c, 409, "conflict", "Policy change was already decided");
   if (!scheduled) {
     try {
       await broker.putPolicy(environment, String(row.policy_id), row.proposed_policy);
     } catch (error) {
+      await db()`
+        UPDATE policy_change_requests
+           SET status = 'pending', decided_by = NULL, decided_at = NULL, decision_note = NULL
+         WHERE id = ${row.id as string} AND org_id = ${s.org.id} AND status = 'approved'
+      `.catch(() => {});
       if (error instanceof broker.BrokerError) {
         return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
       }
       throw error;
     }
   }
-  await db()`
-    UPDATE policy_change_requests
-       SET status = ${scheduled ? "scheduled" : "approved"}, decided_by = ${s.user.id}, decided_at = now(),
-           decision_note = ${body.data.note ?? null}, activate_at = ${activateAt}
-     WHERE id = ${row.id as string} AND org_id = ${s.org.id} AND status = 'pending'
-  `;
   await audit({
     orgId: s.org.id,
     actorUserId: s.user.id,
@@ -2909,12 +2969,14 @@ routes.post("/v1/policy-changes/:id/reject", requireRole("owner", "admin"), asyn
   const row = rows[0] as PolicyChangeRow | undefined;
   if (!row) return fail(c, 404, "not_found", "Policy change request not found");
   if (row.status !== "pending") return fail(c, 409, "conflict", `Policy change is already ${row.status}`);
-  await db()`
+  const rejectedRows = await db()`
     UPDATE policy_change_requests
        SET status = 'rejected', decided_by = ${s.user.id}, decided_at = now(),
            decision_note = ${body.data.note ?? null}
      WHERE id = ${row.id as string} AND org_id = ${s.org.id} AND status = 'pending'
+     RETURNING id
   `;
+  if (!rejectedRows[0]) return fail(c, 409, "conflict", "Policy change was already decided");
   await audit({
     orgId: s.org.id,
     actorUserId: s.user.id,

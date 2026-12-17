@@ -88,29 +88,28 @@ async function processSignedActionToken(
   if (!environment) {
     return { ok: false, status: 404, code: "not_found", message: "Environment not found" };
   }
-  let actor: { userId: string | null; approverId: string; method: string };
-  if (token.email) {
-    const user = await resolveEmailActor(token.orgId, token.email);
-    if (!user) {
-      return {
-        ok: false,
-        status: 403,
-        code: "forbidden",
-        message: "Only a workspace owner or admin can decide this approval",
-      };
-    }
-    actor = {
-      userId: user.userId,
-      approverId: user.approverId,
-      method: options.method ?? "signed-email-link",
-    };
-  } else {
-    actor = {
-      userId: null,
-      approverId: `signed-action-link:${token.actionId.slice(0, 8)}`,
-      method: options.method ?? "signed-action-link",
+  if (!token.email) {
+    return {
+      ok: false,
+      status: 403,
+      code: "approver_identity_required",
+      message: "This approval link is not bound to an approver; sign in and open the hold in Tessera",
     };
   }
+  const user = await resolveEmailActor(token.orgId, token.email);
+  if (!user) {
+    return {
+      ok: false,
+      status: 403,
+      code: "forbidden",
+      message: "Only a workspace owner or admin can decide this approval",
+    };
+  }
+  const actor = {
+    userId: user.userId,
+    approverId: user.approverId,
+    method: options.method ?? "signed-email-link",
+  };
   try {
     const outcome = await decideApprovalForUser({
       orgId: token.orgId,

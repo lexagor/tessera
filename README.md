@@ -117,6 +117,8 @@ Registry state:
 
 - `@tessera-verify/receipt-schema`, `verify`, `sdk-ts`, `langchain`, and `mcp-adapter` are live
   on npm at **0.1.3**.
+- `@tessera-verify/mcp-server` is new in this release and is built and staged by the release
+  workflow; see [`docs/mcp-server.md`](docs/mcp-server.md) for source and Docker usage.
 - npm **0.1.2** is deprecated because it was published with unresolved `workspace:*`
   dependencies. Install `0.1.3` or later.
 - `tessera-verify` (Python, import `tessera_verify`) is live on PyPI at **0.1.2**:
@@ -136,6 +138,8 @@ npm install @tessera-verify/langchain
 - `@tessera-verify/verify` — independent verifier and `tessera-verify` CLI
 - `@tessera-verify/sdk-ts` — agent SDK
 - `@tessera-verify/langchain` — LangChain tool wrapper
+- `@tessera-verify/mcp-server` — standalone MCP server for offline receipt verification
+- `@tessera-verify/mcp-adapter` — MCP middleware for brokered tool calls
 
 ## Performance
 
@@ -245,6 +249,7 @@ packages/core-policy  Shared policy model (CEL)
 packages/receipt-schema  Receipt JSON schema + EIP-712 types
 packages/issuers   Provider adapters (AWS STS, GitHub App, Stripe, OAuth2)
 packages/mcp-adapter  MCP middleware
+packages/mcp-server  Standalone MCP verification server
 packages/langchain  LangChain tool wrapper
 packages/agent-receipts  Agent Receipts v0.5.0 / W3C VC export
 contracts/receipts Foundry anchor contract
@@ -271,6 +276,8 @@ This repository contains the open-source core, SDKs, and public documentation.
 - [`docs/audit-brief.md`](docs/audit-brief.md) — submission-ready audit brief
 - [`docs/security-guarantees.md`](docs/security-guarantees.md) — provider-by-provider enforcement and evidence guarantees
 - [`docs/github-action.md`](docs/github-action.md) — verify receipts in CI and fail the build on tamper
+- [`docs/mcp-server.md`](docs/mcp-server.md) — standalone MCP server for offline receipt verification
+- [`docs/mcp-gateway.md`](docs/mcp-gateway.md) — brokered MCP gateway and tool metadata
 - [`docs/provider-attestations.md`](docs/provider-attestations.md) — provider-signed outcomes, binding rules, and limits
 - [`docs/trust-center.md`](docs/trust-center.md) — security posture and data handling
 - [`docs/webhooks.md`](docs/webhooks.md) — signed event delivery and retries

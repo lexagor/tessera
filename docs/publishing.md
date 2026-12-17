@@ -1,8 +1,9 @@
 # Publishing
 
 How to release the SDKs and verifier. `receipt-schema` is a dependency of `sdk-ts`, `verify`,
-`langchain`, and `mcp-adapter`; publish it first (the release workflow does this automatically
-on tag). `agent-receipts` remains internal until it is moved under the publishable scope.
+`langchain`, `mcp-adapter`, and `mcp-server`; `mcp-server` also depends on `verify`. Publish
+`receipt-schema` and `verify` first (the release workflow does this automatically on tag).
+`agent-receipts` remains internal until it is moved under the publishable scope.
 
 ## Prerequisites
 
@@ -25,10 +26,11 @@ pnpm --filter @tessera-verify/sdk-ts publish --dry-run --no-git-checks --access 
 pnpm --filter @tessera-verify/verify publish --dry-run --no-git-checks --access public
 pnpm --filter @tessera-verify/langchain publish --dry-run --no-git-checks --access public
 pnpm --filter @tessera-verify/mcp-adapter publish --dry-run --no-git-checks --access public
+pnpm --filter @tessera-verify/mcp-server publish --dry-run --no-git-checks --access public
 ```
 
 `pnpm publish` rewrites `workspace:*` dependencies to the published versions, so publish in
-this order: `receipt-schema`, `verify`, `sdk-ts`, `langchain`, `mcp-adapter`.
+this order: `receipt-schema`, `verify`, `sdk-ts`, `langchain`, `mcp-adapter`, `mcp-server`.
 
 Do not run plain `npm publish` from the workspace package directory; it can publish
 `workspace:*` dependencies as-is and make the package uninstallable. If publishing a tarball,
@@ -85,7 +87,8 @@ git tag v0.1.2 && git push origin v0.1.2
 
 It builds npm tarballs and Python distributions, creates a GitHub Release with checksums, stages
 `@tessera-verify/receipt-schema`, `@tessera-verify/verify`, `@tessera-verify/sdk-ts`,
-`@tessera-verify/langchain`, and `@tessera-verify/mcp-adapter` in the npm staged-publishing queue,
+`@tessera-verify/langchain`, `@tessera-verify/mcp-adapter`, and `@tessera-verify/mcp-server` in
+the npm staged-publishing queue,
 and publishes `tessera-verify` to PyPI when `PYPI_TOKEN` is configured. Publishing steps are
 skipped when the corresponding repository secret is absent, so a release can be cut before
 external credentials are provisioned. A maintainer must approve the staged npm versions with 2FA:

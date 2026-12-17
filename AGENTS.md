@@ -72,6 +72,7 @@ Benchmarks: `pnpm bench:http`, `pnpm bench:concurrency`, `pnpm bench:verify`, `p
 | `packages/verifier` | Independent TypeScript verifier. Depends only on noble crypto + the schema. Must **never** import the broker |
 | `packages/sdk-ts`, `sdk-py` | Client SDKs |
 | `packages/langchain`, `mcp-adapter` | Framework integrations |
+| `packages/mcp-server` | Standalone stdio MCP server for offline receipt verification |
 | `packages/agent-receipts` | Export to Agent Receipts Protocol (W3C VC envelope) |
 | `packages/issuers` | Provider adapters: Stripe, AWS STS, GitHub, OAuth2 |
 | `contracts/receipts` | Foundry anchor contract |

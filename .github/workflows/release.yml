@@ -29,6 +29,7 @@ jobs:
           pnpm --filter @tessera-verify/sdk-ts build
           pnpm --filter @tessera-verify/langchain build
           pnpm --filter @tessera-verify/mcp-adapter build
+          pnpm --filter @tessera-verify/mcp-server build
       - name: Pack npm packages
         run: |
           mkdir -p /tmp/tessera-stage
@@ -37,6 +38,7 @@ jobs:
           pnpm -C packages/sdk-ts pack --pack-destination /tmp/tessera-stage
           pnpm -C packages/langchain pack --pack-destination /tmp/tessera-stage
           pnpm -C packages/mcp-adapter pack --pack-destination /tmp/tessera-stage
+          pnpm -C packages/mcp-server pack --pack-destination /tmp/tessera-stage
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
@@ -93,6 +95,11 @@ jobs:
       - name: Stage MCP adapter
         if: ${{ env.NPM_TOKEN != '' }}
         run: npm stage publish /tmp/tessera-stage/tessera-verify-mcp-adapter-*.tgz --tag latest --access public --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
+      - name: Stage MCP server
+        if: ${{ env.NPM_TOKEN != '' }}
+        run: npm stage publish /tmp/tessera-stage/tessera-verify-mcp-server-*.tgz --tag latest --access public --provenance
         env:
           NODE_AUTH_TOKEN: ${{ env.NPM_TOKEN }}
 

@@ -327,6 +327,22 @@ importers:
         specifier: ^5.6.3
         version: 5.9.3
 
+  packages/mcp-server:
+    dependencies:
+      '@tessera-verify/receipt-schema':
+        specifier: workspace:*
+        version: link:../receipt-schema
+      '@tessera-verify/verify':
+        specifier: workspace:*
+        version: link:../verifier
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.2
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+
   packages/receipt-schema:
     dependencies:
       '@noble/hashes':

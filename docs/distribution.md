@@ -12,6 +12,7 @@ Current status:
 | `@tessera-verify/sdk-ts` | 0.1.3 live | published; 0.1.2 deprecated |
 | `@tessera-verify/langchain` | 0.1.3 live | published; 0.1.2 deprecated |
 | `@tessera-verify/mcp-adapter` | 0.1.3 live | published; 0.1.2 deprecated |
+| `@tessera-verify/mcp-server` | 0.1.3 | new in this release; staged by tag workflow |
 | `tessera-verify` (Python) | 0.1.2 live | published on PyPI |
 
 ## 1. Public repository
@@ -23,9 +24,9 @@ git push -u origin main
 
 ## 2. npm packages
 
-The `@tessera-verify` scope must exist. `receipt-schema`, `verify`, `sdk-ts`, and `langchain`
-are published under it; `mcp-adapter` is the new package in this release. `agent-receipts`
-remains internal until renamed. Build and dry-run first:
+The `@tessera-verify` scope must exist. `receipt-schema`, `verify`, `sdk-ts`, `langchain`, and
+`mcp-adapter` are published under it; `mcp-server` is the new package in this release.
+`agent-receipts` remains internal until renamed. Build and dry-run first:
 
 ```bash
 pnpm install
@@ -38,9 +39,12 @@ pnpm --filter @tessera-verify/verify publish --dry-run --no-git-checks --access 
 pnpm --filter @tessera-verify/langchain build
 pnpm --filter @tessera-verify/langchain publish --dry-run --no-git-checks --access public
 pnpm --filter @tessera-verify/mcp-adapter publish --dry-run --no-git-checks --access public
+pnpm --filter @tessera-verify/mcp-server build
+pnpm --filter @tessera-verify/mcp-server publish --dry-run --no-git-checks --access public
 ```
 
-Publish in order: `receipt-schema`, `verify`, `sdk-ts`, `langchain`, `mcp-adapter`. The tag workflow
+Publish in order: `receipt-schema`, `verify`, `sdk-ts`, `langchain`, `mcp-adapter`, `mcp-server`.
+The tag workflow
 (`.github/workflows/release.yml`) stages them when a `v*` tag is pushed; approve the staged
 versions with 2FA from npmjs.com or `npm stage approve <stage-id>`.
 

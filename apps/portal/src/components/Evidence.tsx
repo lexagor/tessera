@@ -380,15 +380,19 @@ export function ReviewerReport({
   );
 }
 
-export function ReviewerChecklist({ summary }: { summary: EvidenceSummary }) {
-  const items = [
-    { done: summary.inventory.actions > 0, label: "Action records in the window" },
-    { done: summary.inventory.verified > 0, label: "Signatures independently verified" },
-    { done: summary.policies.length > 0, label: "Policy versions and hashes included" },
-    { done: summary.reviews.total > 0, label: "Human review decisions present" },
-    { done: summary.transitions.length > 0, label: "Authority transitions signed" },
-    { done: summary.proof.chainsVerified === true, label: "Receipt chains verified" },
+export function reviewerChecklistItems(summary: EvidenceSummary) {
+  return [
+    { id: "actions", done: summary.inventory.actions > 0, label: "Action records in the window" },
+    { id: "verified", done: summary.inventory.verified > 0, label: "Signatures independently verified" },
+    { id: "policies", done: summary.policies.length > 0, label: "Policy versions and hashes included" },
+    { id: "reviews", done: summary.reviews.total > 0, label: "Human review decisions present" },
+    { id: "transitions", done: summary.transitions.length > 0, label: "Authority transitions signed" },
+    { id: "chains", done: summary.proof.chainsVerified === true, label: "Receipt chains verified" },
   ];
+}
+
+export function ReviewerChecklist({ summary }: { summary: EvidenceSummary }) {
+  const items = reviewerChecklistItems(summary);
   return (
     <Card>
       <div className="tf-kpi-label">Reviewer checklist</div>

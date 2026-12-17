@@ -90,3 +90,5 @@ export function wrapMcpDispatcher(
     }
   };
 }
+export * from "./gateway.js";
+export * from "./proxy.js";

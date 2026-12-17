@@ -54,6 +54,22 @@ const CONTROL_PLANE_RLS_TABLES = [
   "billing_subscriptions",
   "scim_tokens",
   "scim_groups",
+  "policy_change_requests",
+  "evidence_pack_comments",
+  "evidence_pack_acceptances",
+  "approval_escalation_settings",
+  "approval_notification_events",
+  "workload_identities",
+  "evidence_pack_schedules",
+  "policy_test_fixtures",
+  "tool_registry_metadata",
+  "environment_freezes",
+  "approval_votes",
+  "audit_export_targets",
+  "revocation_drills",
+  "org_sso_configs",
+  "audit_export_deliveries",
+  "workload_identity_tokens",
 ] as const;
 
 /** Production must fail closed if migration 015 policies are missing. */

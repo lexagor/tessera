@@ -819,6 +819,7 @@ async fn postgres_approval_holds_are_durable_and_decide_once() {
         approver: None,
         note: None,
         decision_event_hash: None,
+        step_up: false,
     };
 
     store.put(hold("act_a", 600)).await.unwrap();

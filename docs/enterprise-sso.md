@@ -58,3 +58,29 @@ per-org issuer model exist.
 - SCIM tokens can create users and change roles up to admin; treat them as privileged secrets.
 - Do not allow SCIM to create owners or change billing/ownership without a second approval.
 - Audit SCIM token creation/revocation and membership changes.
+
+
+## SCIM group mapping UI
+
+SCIM Groups can carry a workspace role (`admin`, `member`, `viewer`). The portal **Team** page
+lists SCIM groups and lets owners/admins change the mapped role; `GET /v1/scim-groups` and
+`PATCH /v1/scim-groups/{id}` back the UI. Okta, Entra ID, and Google Workspace can be configured
+as generic OIDC issuers via the existing `OIDC_*` environment settings.
+
+
+## Per-org customer SSO
+
+Each workspace can configure its own OIDC application instead of sharing the deployment-wide
+`OIDC_*` configuration:
+
+- Owners save `issuer`, `clientId`, `clientSecret`, `redirectUri`, `allowedDomains`, and
+  `allowedEmails` through `PUT /v1/sso` (the client secret is AES-256-GCM encrypted with
+  `CONTROL_PLANE_ENC_KEY` and never returned). `GET /v1/sso` returns the non-secret view and
+  `DELETE /v1/sso` removes the configuration.
+- Users sign in at `/auth/login?org=<workspace-slug>` or enter their work email on the login
+  page; `GET /auth/sso/discover?email=` resolves the enabled workspace by allowed domain/email
+  and redirects to its issuer. The signed OIDC state cookie binds the login to that organization,
+  and the callback only creates/ensures membership in that organization.
+- Changing a SCIM group's mapped role in the portal (`PATCH /v1/scim-groups/{id}`) now
+  retroactively updates existing non-owner memberships for the group's members, matching SCIM
+  `PATCH /Groups/{id}` behavior.

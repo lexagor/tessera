@@ -397,3 +397,98 @@ test("OIDC does not auto-link an existing email to a different identity", { skip
   await db()`DELETE FROM users WHERE id = ${existing.id}`;
   await closeDb();
 });
+
+test("per-org SSO login binds the session to the configured organization", { skip: !canRun, timeout: 30_000 }, async () => {
+  const { migrate, closeDb, db } = await import("../src/db.js");
+  await migrate();
+  const { app } = await import("../src/index.js");
+  const authModule = await import("../src/auth.js");
+  const { saveOrgSsoConfig, deleteOrgSsoConfig } = await import("../src/sso.js");
+
+  const owner = await authModule.findOrCreateUser({
+    email: `sso-owner-${Date.now()}@example.com`,
+    name: "SSO Owner",
+  });
+  const org = await authModule.createOrgForUser(owner, "Org SSO Test");
+  await saveOrgSsoConfig(org.id, owner.id, {
+    issuer,
+    clientId,
+    clientSecret,
+    redirectUri,
+    allowedDomains: ["org.example"],
+    allowedEmails: [],
+  });
+
+  const discover = await app.request("/auth/sso/discover?email=bob@org.example");
+  assert.equal(discover.status, 200);
+  const discoverBody = (await discover.json()) as { sso: boolean; orgSlug: string; loginUrl: string };
+  assert.equal(discoverBody.sso, true);
+  assert.equal(discoverBody.orgSlug, org.slug);
+
+  const login = await app.request(`/auth/login?org=${encodeURIComponent(org.slug)}`, { redirect: "manual" });
+  assert.equal(login.status, 302);
+  const authorizeUrl = new URL(login.headers.get("location")!);
+  const state = authorizeUrl.searchParams.get("state");
+  const nonce = authorizeUrl.searchParams.get("nonce");
+  assert.ok(state && nonce);
+  const cookie = login.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(cookie?.startsWith("tessera_oidc="));
+
+  const email = `bob-${Date.now()}@org.example`;
+  const sub = `org-sso-${Date.now()}`;
+  const code = randomBytes(12).toString("hex");
+  codes.set(code, { nonce, email, sub });
+  const callback = await app.request(
+    `${redirectUri}?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
+    { redirect: "manual", headers: { cookie } },
+  );
+  assert.equal(callback.status, 302);
+  const sessionCookie = callback.headers
+    .getSetCookie()
+    .find((value) => value.startsWith("tessera_session="))
+    ?.split(";")[0];
+  assert.ok(sessionCookie);
+  const session = await app.request("/v1/session", { headers: { cookie: sessionCookie! } });
+  assert.equal(session.status, 200);
+  const body = (await session.json()) as {
+    user: { id: string; email: string };
+    org: { id: string };
+    role: string;
+  };
+  assert.equal(body.user.email, email);
+  assert.equal(body.org.id, org.id);
+  assert.equal(body.role, "member");
+
+  // An existing OIDC identity from another workspace must not bypass this org's gate.
+  const outsiderEmail = `outsider-${Date.now()}@gmail.com`;
+  const outsiderSub = `outsider-${Date.now()}`;
+  const outsider = await authModule.findOrCreateUser({
+    email: outsiderEmail,
+    name: "Outsider",
+    issuer,
+    subject: outsiderSub,
+  });
+  const login2 = await app.request(`/auth/login?org=${encodeURIComponent(org.slug)}`, { redirect: "manual" });
+  assert.equal(login2.status, 302);
+  const authorizeUrl2 = new URL(login2.headers.get("location")!);
+  const state2 = authorizeUrl2.searchParams.get("state");
+  const nonce2 = authorizeUrl2.searchParams.get("nonce");
+  const cookie2 = login2.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(state2 && nonce2 && cookie2);
+  const code2 = randomBytes(12).toString("hex");
+  codes.set(code2, { nonce: nonce2, email: outsiderEmail, sub: outsiderSub });
+  const callback2 = await app.request(
+    `${redirectUri}?code=${encodeURIComponent(code2)}&state=${encodeURIComponent(state2)}`,
+    { redirect: "manual", headers: { cookie: cookie2 } },
+  );
+  assert.equal(callback2.status, 403);
+  const membership = await db()`
+    SELECT 1 FROM memberships WHERE org_id = ${org.id} AND user_id = ${outsider.id} LIMIT 1
+  `;
+  assert.equal(membership.length, 0);
+
+  await deleteOrgSsoConfig(org.id);
+  await db()`DELETE FROM orgs WHERE id = ${org.id}`;
+  await db()`DELETE FROM users WHERE id = ${body.user.id}`;
+  await closeDb();
+});

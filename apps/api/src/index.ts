@@ -8,6 +8,8 @@ import { timeout } from "hono/timeout";
 
 import { type AppEnv, cleanupSessions, requireSession } from "./auth.js";
 import { authRoutes } from "./auth-routes.js";
+import { approvalActionRoutes } from "./approval-action-routes.js";
+import { workloadFederationRoutes } from "./workload-federation-routes.js";
 import { billingWebhookRoutes } from "./billing.js";
 import {
   assertControlPlaneRlsPolicies,
@@ -21,9 +23,13 @@ import { env, isProduction } from "./env.js";
 import { recordRequest, renderMetrics } from "./metrics.js";
 import { openapi } from "./openapi.js";
 import { routes } from "./routes.js";
+import { runApprovalEscalations } from "./approvals.js";
+import { runDueEvidencePackSchedules } from "./evidence-automation.js";
+import { runScheduledPolicyChanges } from "./policy-automation.js";
 import { scimRoutes } from "./scim.js";
 import { closeRateLimiter } from "./rate-limit.js";
 import { cleanupWebhookDeliveries, processWebhookDeliveries } from "./webhooks.js";
+import { processAuditExportDeliveries } from "./audit-export.js";
 
 export const app = new Hono<AppEnv>();
 
@@ -32,6 +38,7 @@ export function redactRequestPath(path: string): string {
   return path
     .replace(/^\/v1\/public\/verify\/[^/]+/, "/v1/public/verify/:token")
     .replace(/^\/v1\/public\/evidence\/[^/]+/, "/v1/public/evidence/:token")
+    .replace(/^\/v1\/approvals\/action\/[^/]+/, "/v1/approvals/action/:token")
     .replace(/^\/invite\/[^/]+/, "/invite/:token");
 }
 
@@ -123,6 +130,8 @@ app.get("/v1/openapi.json", (c) => c.json(openapi));
 app.get("/metrics", (c) => c.text(renderMetrics()));
 
 app.route("/", billingWebhookRoutes);
+app.route("/", approvalActionRoutes);
+app.route("/", workloadFederationRoutes);
 app.route("/", authRoutes);
 app.route("/", routes);
 app.route("/scim/v2", scimRoutes);
@@ -161,6 +170,30 @@ if (process.env.NODE_ENV !== "test") {
       console.error("webhook cleanup failed", error);
     });
   }, 3_600_000).unref();
+  const escalationTimer = () => {
+    void withAdminContext(() => runApprovalEscalations()).catch((error) => {
+      console.error("approval escalation worker failed", error);
+    });
+  };
+  escalationTimer();
+  setInterval(escalationTimer, 30_000).unref();
+  const automationTimer = () => {
+    void withAdminContext(async () => {
+      await runScheduledPolicyChanges();
+      await runDueEvidencePackSchedules();
+    }).catch((error) => {
+      console.error("automation worker failed", error);
+    });
+  };
+  automationTimer();
+  setInterval(automationTimer, 60_000).unref();
+  const auditExportTimer = () => {
+    void withAdminContext(() => processAuditExportDeliveries()).catch((error) => {
+      console.error("audit export worker failed", error);
+    });
+  };
+  auditExportTimer();
+  setInterval(auditExportTimer, 10_000).unref();
   const httpServer = serve(
     {
       fetch: app.fetch,

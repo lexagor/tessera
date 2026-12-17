@@ -3,7 +3,9 @@ import { Link, useParams } from "react-router-dom";
 
 import { api } from "../api";
 import { Badge, Card, formatDate, shortHash } from "@tessera/ui";
-import { EvidenceBoundaries, ReviewerChecklist, ReviewerReport } from "../components/Evidence";
+import { EvidenceBoundaries, ReviewerChecklist, ReviewerReport, reviewerChecklistItems } from "../components/Evidence";
+import { ArchiveVerifier } from "../components/ArchiveVerifier";
+import { ReviewRoom } from "../components/ReviewRoom";
 import { readinessTone, type SharedEvidencePack } from "../lib/evidence";
 
 export function PublicEvidencePage() {
@@ -58,6 +60,18 @@ export function PublicEvidencePage() {
       <div className="tf-evidence-bottom-grid">
         <ReviewerChecklist summary={summary} />
         <EvidenceBoundaries summary={summary} />
+      </div>
+      <div style={{ marginBottom: 16 }}>
+        <ArchiveVerifier downloadUrl={downloadUrl} />
+      </div>
+      <div style={{ marginBottom: 16 }}>
+        <ReviewRoom
+          reviewRoom={query.data.reviewRoom}
+          mode="public"
+          token={token}
+          checklist={reviewerChecklistItems(summary)}
+          onRefresh={() => query.refetch()}
+        />
       </div>
       <Card className="tf-report-shell">
         <ReviewerReport summary={summary} pack={{ id: pack.id, createdAt: pack.createdAt, expiresAt: pack.expiresAt }} />

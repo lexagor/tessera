@@ -1200,6 +1200,50 @@ async fn http_propose_policy_endpoint() {
 }
 
 #[tokio::test]
+async fn http_simulate_policy_endpoint() {
+    let svc = service(false).await;
+    let app = app_of(svc);
+    let body = serde_json::json!({
+        "policy": {
+            "id": "refunds",
+            "version": 2,
+            "name": "Refunds under $500",
+            "mode": "monitor",
+            "fail_open": false,
+            "grants": [{
+                "resource": "stripe:refunds.create",
+                "constraints": [{ "type": "max_number", "field": "amount", "value": 500 }]
+            }]
+        },
+        "calls": [
+            { "tool": "stripe.refunds.create", "args": { "amount": 4200 } },
+            { "tool": "stripe.refunds.create", "args": { "amount": 120 } }
+        ]
+    });
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/policies/simulate")
+                .header("content-type", "application/json")
+                .header("x-tessera-tenant", "acme")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["mode"], "monitor");
+    assert_eq!(value["results"][0]["decision"], "allow");
+    assert_eq!(value["results"][0]["wouldDeny"], true);
+    assert_eq!(value["results"][1]["wouldDeny"], false);
+}
+
+#[tokio::test]
 async fn http_anchor_endpoint() {
     let svc = service(true).await;
     svc.authorize("acme", request(1)).await.unwrap();
@@ -8544,4 +8588,26 @@ async fn http_authorize_returns_202_with_the_hold_and_the_decision_endpoint_rele
         decided["authorization"]["receipt"]["approval"]["approver"],
         "auth0|dana"
     );
+}
+
+#[tokio::test]
+async fn risk_step_up_holds_even_without_policy_approval() {
+    let svc = service(false).await;
+    let mut req = request(4900);
+    req.step_up = Some(tessera_broker::authorize::StepUpRequirement {
+        reason: "risk step-up: amount threshold".into(),
+        ttl_seconds: Some(300),
+    });
+    let hold = match svc.authorize("acme", req).await {
+        Err(BrokerError::ApprovalRequired(hold)) => *hold,
+        other => panic!("expected a step-up approval hold, got {other:?}"),
+    };
+    assert!(hold.reason.contains("risk step-up"));
+    let result = svc
+        .decide_approval("acme", &hold.action_id, decide("approve"))
+        .await
+        .unwrap();
+    assert_eq!(result.status, "approved");
+    assert!(result.authorization.is_some());
+    assert_eq!(svc.chain.len("acme", "billing-agent").await.unwrap(), 1);
 }

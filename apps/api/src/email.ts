@@ -122,3 +122,84 @@ export function deletionRequestEmail(input: {
 <p>If you did not request this, contact <a href="mailto:security@thetessera.xyz">security@thetessera.xyz</a> immediately.</p>`,
   };
 }
+
+export function approvalNotificationEmail(input: {
+  to: string;
+  orgName: string;
+  environmentName: string;
+  level: "requested" | "reminder" | "escalated";
+  tool: string;
+  agentId: string;
+  reason: string;
+  expiresAt: string;
+  actionUrl: string;
+  approveUrl?: string;
+  rejectUrl?: string;
+}): EmailMessage {
+  const prefix =
+    input.level === "escalated"
+      ? "Escalated"
+      : input.level === "reminder"
+        ? "Reminder"
+        : "Approval needed";
+  const org = escapeHtml(input.orgName);
+  const environment = escapeHtml(input.environmentName);
+  const tool = escapeHtml(input.tool);
+  const agent = escapeHtml(input.agentId);
+  const reason = escapeHtml(input.reason);
+  const expires = escapeHtml(input.expiresAt);
+  const url = escapeHtml(input.actionUrl);
+  const subject =
+    input.level === "escalated"
+      ? `[Escalated] Approval needed: ${input.tool} from ${input.agentId}`
+      : input.level === "reminder"
+        ? `[Reminder] Approval needed: ${input.tool} from ${input.agentId}`
+        : `Approval needed: ${input.tool} from ${input.agentId}`;
+  return {
+    to: input.to,
+    subject,
+    text: [
+      `${prefix}: ${input.agentId} is waiting for human approval to call ${input.tool}.`,
+      "",
+      `Workspace: ${input.orgName} (${input.environmentName})`,
+      `Reason: ${input.reason}`,
+      `Hold expires: ${input.expiresAt}`,
+      "",
+      `Review and decide: ${input.actionUrl}`,
+      ...(input.approveUrl ? ["", `Approve directly: ${input.approveUrl}`] : []),
+      ...(input.rejectUrl ? [`Reject directly: ${input.rejectUrl}`] : []),
+      "",
+      "Nothing is issued, signed, or executed until an owner or admin approves or rejects the hold.",
+    ].join("\n"),
+    html: `<p><strong>${escapeHtml(prefix)}:</strong> <code>${agent}</code> is waiting for human approval to call <code>${tool}</code>.</p>
+<p>Workspace: <strong>${org}</strong> (${environment})<br/>Reason: ${reason}<br/>Hold expires: ${expires}</p>
+<p><a href="${url}">Review and decide</a></p>
+${input.approveUrl ? `<p><a href="${escapeHtml(input.approveUrl)}">Approve</a> · <a href="${escapeHtml(input.rejectUrl ?? input.actionUrl)}">Reject</a></p>` : ""}
+<p>Nothing is issued, signed, or executed until an owner or admin approves or rejects the hold.</p>`,
+  };
+}
+
+export function evidencePackEmail(input: {
+  to: string;
+  orgName: string;
+  environmentName: string;
+  packId: string;
+  score: number;
+  packUrl: string;
+}): EmailMessage {
+  return {
+    to: input.to,
+    subject: `Evidence pack ready: ${input.environmentName} (${input.score}% coverage)`,
+    text: [
+      `A scheduled evidence pack is ready for ${input.orgName} / ${input.environmentName}.`,
+      "",
+      `Coverage: ${input.score}%`,
+      `Open the pack: ${input.packUrl}`,
+      "",
+      "Review the report and share a reviewer link from the portal.",
+    ].join("\n"),
+    html: `<p>A scheduled evidence pack is ready for <strong>${escapeHtml(input.orgName)}</strong> / ${escapeHtml(input.environmentName)}.</p>
+<p>Coverage: <strong>${input.score}%</strong></p>
+<p><a href="${escapeHtml(input.packUrl)}">Open the pack</a></p>`,
+  };
+}

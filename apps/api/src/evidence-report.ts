@@ -110,6 +110,16 @@ function reviews(summary: EvidencePackSummary): string {
 export function renderEvidenceReport(
   summary: EvidencePackSummary,
   pack: { id: string; createdAt: string; expiresAt?: string | null },
+  reviewRoom?: {
+    acceptance?: {
+      decision: string;
+      reviewerName: string;
+      reviewerOrganization?: string | null;
+      note?: string | null;
+      createdAt: string;
+      acceptanceDigest: string;
+    } | null;
+  } | null,
 ): string {
   const recipientLine = summary.recipients.length
     ? `Recipients: ${summary.recipients.join(", ")}`
@@ -179,6 +189,10 @@ export function renderEvidenceReport(
 
   <h2>Reviewer summary</h2>
   <p>${escapeHtml(summary.readiness.explanation)}</p>
+  ${reviewRoom?.acceptance ? `<div class="note"><strong>Reviewer decision: ${escapeHtml(reviewRoom.acceptance.decision.replaceAll("_", " "))}</strong>
+    <p>${escapeHtml(reviewRoom.acceptance.reviewerName)}${reviewRoom.acceptance.reviewerOrganization ? ` · ${escapeHtml(reviewRoom.acceptance.reviewerOrganization)}` : ""} · ${date(reviewRoom.acceptance.createdAt)}</p>
+    ${reviewRoom.acceptance.note ? `<p>${escapeHtml(reviewRoom.acceptance.note)}</p>` : ""}
+    <p class="mono">Acceptance digest: ${escapeHtml(reviewRoom.acceptance.acceptanceDigest)}</p></div>` : ""}
   <div class="stats">
     <div><strong>${summary.inventory.actions}</strong><span>action records</span></div>
     <div><strong>${summary.inventory.verified}</strong><span>verified</span></div>

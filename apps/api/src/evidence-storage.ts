@@ -77,6 +77,8 @@ export interface S3RequestInput {
   body?: Uint8Array;
   forcePathStyle?: boolean;
   now?: Date;
+  /** Additional signed headers (e.g. S3 Object Lock / legal hold). */
+  extraHeaders?: Record<string, string>;
 }
 
 export interface SignedS3Request {
@@ -111,8 +113,19 @@ export function signS3Request(input: S3RequestInput): SignedS3Request {
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
   const shortDate = amzDate.slice(0, 8);
   const payloadHash = sha256Hex(input.body ?? new Uint8Array());
-  const canonicalHeaders = `host:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
-  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+  const allHeaders: Record<string, string> = {
+    host,
+    "x-amz-content-sha256": payloadHash,
+    "x-amz-date": amzDate,
+    ...Object.fromEntries(
+      Object.entries(input.extraHeaders ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+    ),
+  };
+  const sortedHeaderNames = Object.keys(allHeaders).sort();
+  const canonicalHeaders = sortedHeaderNames
+    .map((name) => `${name}:${allHeaders[name]!.trim()}\n`)
+    .join("");
+  const signedHeaders = sortedHeaderNames.join(";");
   const canonicalRequest = [
     input.method,
     canonicalUri,
@@ -137,6 +150,9 @@ export function signS3Request(input: S3RequestInput): SignedS3Request {
   return {
     url: `${endpoint.origin}${canonicalUri}`,
     headers: {
+      ...Object.fromEntries(
+        Object.entries(input.extraHeaders ?? {}).map(([key, value]) => [key, value]),
+      ),
       authorization,
       "x-amz-content-sha256": payloadHash,
       "x-amz-date": amzDate,
@@ -157,6 +173,9 @@ export class S3EvidenceStorage implements EvidenceStorage {
       secretKey: string;
       prefix: string;
       forcePathStyle: boolean;
+      objectLockMode?: "GOVERNANCE" | "COMPLIANCE";
+      objectLockDays?: number;
+      legalHold?: boolean;
     },
   ) {}
 
@@ -169,6 +188,15 @@ export class S3EvidenceStorage implements EvidenceStorage {
     key: string,
     body?: Uint8Array,
   ): Promise<Response> {
+    const extraHeaders: Record<string, string> = {};
+    if (method === "PUT" && this.config.objectLockMode && (this.config.objectLockDays ?? 0) > 0) {
+      const retainUntil = new Date(Date.now() + (this.config.objectLockDays ?? 0) * 86_400_000).toISOString();
+      extraHeaders["x-amz-object-lock-mode"] = this.config.objectLockMode;
+      extraHeaders["x-amz-object-lock-retain-until-date"] = retainUntil;
+    }
+    if (method === "PUT" && this.config.legalHold) {
+      extraHeaders["x-amz-object-lock-legal-hold"] = "ON";
+    }
     const signed = signS3Request({
       method,
       endpoint: this.config.endpoint,
@@ -179,6 +207,7 @@ export class S3EvidenceStorage implements EvidenceStorage {
       secretKey: this.config.secretKey,
       body,
       forcePathStyle: this.config.forcePathStyle,
+      extraHeaders,
     });
     const response = await fetch(signed.url, {
       method,
@@ -242,6 +271,9 @@ export function evidenceStorage(): EvidenceStorage {
       secretKey: env.EVIDENCE_S3_SECRET_KEY!,
       prefix: env.EVIDENCE_S3_PREFIX,
       forcePathStyle: env.EVIDENCE_S3_FORCE_PATH_STYLE,
+      objectLockMode: env.EVIDENCE_S3_OBJECT_LOCK_MODE,
+      objectLockDays: env.EVIDENCE_S3_OBJECT_LOCK_DAYS,
+      legalHold: env.EVIDENCE_S3_LEGAL_HOLD,
     });
   } else {
     singleton = new LocalEvidenceStorage();

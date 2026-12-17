@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, type Usage } from "../api";
@@ -44,6 +44,17 @@ export function SettingsPage() {
   const [confirmDelete, setConfirmDelete] = useState("");
   const [retentionDays, setRetentionDays] = useState(String(me.org.retention_days ?? 365));
   const [scimToken, setScimToken] = useState<string | null>(null);
+  const [ssoIssuer, setSsoIssuer] = useState("");
+  const [ssoClientId, setSsoClientId] = useState("");
+  const [ssoClientSecret, setSsoClientSecret] = useState("");
+  const [ssoRedirectUri, setSsoRedirectUri] = useState("");
+  const [ssoDomains, setSsoDomains] = useState("");
+  const [ssoEmails, setSsoEmails] = useState("");
+  const [ssoEnabled, setSsoEnabled] = useState(true);
+  const [ssoNotice, setSsoNotice] = useState<string | null>(null);
+  const [exportName, setExportName] = useState("");
+  const [exportKind, setExportKind] = useState<"otlp_http" | "syslog_udp" | "webhook">("otlp_http");
+  const [exportEndpoint, setExportEndpoint] = useState("");
 
   const usage = useQuery({
     queryKey: ["usage", environmentId],
@@ -203,6 +214,113 @@ export function SettingsPage() {
     mutationFn: (id: string) => api(`/v1/webhooks/${id}`, { method: "DELETE" }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["webhooks"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
+
+  interface SsoView {
+    configured: boolean;
+    enabled: boolean;
+    issuer: string | null;
+    clientId: string | null;
+    redirectUri: string | null;
+    allowedDomains: string[];
+    allowedEmails: string[];
+    scopes: string;
+    hasClientSecret: boolean;
+  }
+  const sso = useQuery({
+    queryKey: ["sso"],
+    queryFn: () => api<SsoView>("/v1/sso"),
+    enabled: me.role === "owner" || me.role === "admin",
+  });
+  useEffect(() => {
+    if (!sso.data?.configured) {
+      if (!ssoRedirectUri) setSsoRedirectUri(`${window.location.origin}/auth/callback`);
+      return;
+    }
+    setSsoIssuer(sso.data.issuer ?? "");
+    setSsoClientId(sso.data.clientId ?? "");
+    setSsoRedirectUri(sso.data.redirectUri ?? `${window.location.origin}/auth/callback`);
+    setSsoDomains((sso.data.allowedDomains ?? []).join(", "));
+    setSsoEmails((sso.data.allowedEmails ?? []).join(", "));
+    setSsoEnabled(sso.data.enabled);
+  }, [sso.data]);
+  const saveSso = useMutation({
+    mutationFn: () =>
+      api<SsoView>("/v1/sso", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: ssoEnabled,
+          issuer: ssoIssuer,
+          clientId: ssoClientId,
+          ...(ssoClientSecret.trim() ? { clientSecret: ssoClientSecret.trim() } : {}),
+          redirectUri: ssoRedirectUri,
+          allowedDomains: ssoDomains.split(",").map((item) => item.trim()).filter(Boolean),
+          allowedEmails: ssoEmails.split(",").map((item) => item.trim()).filter(Boolean),
+        }),
+      }),
+    onSuccess: async () => {
+      setSsoClientSecret("");
+      setSsoNotice("SSO configuration saved.");
+      setError(null);
+      await queryClient.invalidateQueries({ queryKey: ["sso"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
+  const removeSso = useMutation({
+    mutationFn: () => api("/v1/sso", { method: "DELETE" }),
+    onSuccess: async () => {
+      setSsoNotice("SSO configuration removed.");
+      await queryClient.invalidateQueries({ queryKey: ["sso"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
+
+  const auditExports = useQuery({
+    queryKey: ["audit-exports"],
+    queryFn: () =>
+      api<{ items: Array<{ id: string; name: string; kind: string; endpoint: string; enabled: boolean; createdAt: string }> }>(
+        "/v1/audit-exports",
+      ),
+    enabled: canManageWebhooks,
+  });
+  const auditDeliveries = useQuery({
+    queryKey: ["audit-export-deliveries"],
+    queryFn: () =>
+      api<{ items: Array<{ id: string; targetName: string | null; auditEventId: string; status: string; attempts: number; lastError: string | null; createdAt: string }>; summary: Record<string, number> }>(
+        "/v1/audit-exports/deliveries",
+      ),
+    enabled: canManageWebhooks,
+  });
+  const createAuditExport = useMutation({
+    mutationFn: () =>
+      api("/v1/audit-exports", {
+        method: "POST",
+        body: JSON.stringify({ name: exportName, kind: exportKind, endpoint: exportEndpoint }),
+      }),
+    onSuccess: async () => {
+      setExportName("");
+      setExportEndpoint("");
+      setError(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["audit-exports"] }),
+        queryClient.invalidateQueries({ queryKey: ["audit-export-deliveries"] }),
+      ]);
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
+  const removeAuditExport = useMutation({
+    mutationFn: (id: string) => api(`/v1/audit-exports/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["audit-exports"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
+  const retryAuditExports = useMutation({
+    mutationFn: () => api("/v1/audit-exports/deliveries/retry", { method: "POST", body: "{}" }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["audit-export-deliveries"] });
     },
     onError: (err) => setError(err instanceof Error ? err.message : String(err)),
   });
@@ -550,6 +668,124 @@ export function SettingsPage() {
           </>
         ) : null}
       </Card>
+      ) : null}
+
+      {me.role === "owner" || me.role === "admin" ? (
+        <Card style={{ marginTop: 16 }}>
+          <div className="tf-actions" style={{ justifyContent: "space-between" }}>
+            <h2 style={{ margin: 0, fontSize: 18 }}>Customer SSO (OIDC)</h2>
+            <Badge tone={sso.data?.configured && sso.data.enabled ? "ok" : "muted"}>
+              {sso.data?.configured ? (sso.data.enabled ? "configured" : "disabled") : "not configured"}
+            </Badge>
+          </div>
+          <p className="tf-muted">
+            Configure your own Okta, Microsoft Entra ID, or Google Workspace OIDC application for this
+            workspace. Members sign in at <span className="tf-mono">/auth/login?org={me.org.slug}</span> or
+            enter their work email on the login page.
+          </p>
+          <div className="tf-form-grid">
+            <label className="tf-field">Issuer URL
+              <input className="tf-input" value={ssoIssuer} onChange={(event) => setSsoIssuer(event.target.value)} placeholder="https://your-idp.example.com" disabled={me.role !== "owner"} />
+            </label>
+            <label className="tf-field">Client ID
+              <input className="tf-input" value={ssoClientId} onChange={(event) => setSsoClientId(event.target.value)} disabled={me.role !== "owner"} />
+            </label>
+            <label className="tf-field">Client secret {sso.data?.hasClientSecret ? "(leave blank to keep)" : ""}
+              <input className="tf-input" type="password" value={ssoClientSecret} onChange={(event) => setSsoClientSecret(event.target.value)} disabled={me.role !== "owner"} />
+            </label>
+            <label className="tf-field">Redirect URI
+              <input className="tf-input" value={ssoRedirectUri} onChange={(event) => setSsoRedirectUri(event.target.value)} disabled={me.role !== "owner"} />
+            </label>
+            <label className="tf-field">Allowed email domains (comma-separated)
+              <input className="tf-input" value={ssoDomains} onChange={(event) => setSsoDomains(event.target.value)} placeholder="company.com" disabled={me.role !== "owner"} />
+            </label>
+            <label className="tf-field">Allowed emails (comma-separated)
+              <input className="tf-input" value={ssoEmails} onChange={(event) => setSsoEmails(event.target.value)} disabled={me.role !== "owner"} />
+            </label>
+          </div>
+          <div className="tf-actions" style={{ marginTop: 12 }}>
+            <label className="tf-check">
+              <input type="checkbox" checked={ssoEnabled} onChange={(event) => setSsoEnabled(event.target.checked)} disabled={me.role !== "owner"} />
+              Enabled
+            </label>
+            {me.role === "owner" ? (
+              <>
+                <Button variant="primary" onClick={() => saveSso.mutate()} disabled={saveSso.isPending || !ssoIssuer.trim() || !ssoClientId.trim() || !ssoRedirectUri.trim()}>
+                  {saveSso.isPending ? "Saving…" : "Save SSO"}
+                </Button>
+                {sso.data?.configured ? (
+                  <Button variant="danger" onClick={() => removeSso.mutate()} disabled={removeSso.isPending}>
+                    Remove SSO
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+          {ssoNotice ? <p className="tf-muted" role="status" style={{ marginTop: 10 }}>{ssoNotice}</p> : null}
+        </Card>
+      ) : null}
+
+      {canManageWebhooks ? (
+        <Card style={{ marginTop: 16 }}>
+          <div className="tf-actions" style={{ justifyContent: "space-between" }}>
+            <h2 style={{ margin: 0, fontSize: 18 }}>Audit export &amp; SIEM</h2>
+            <Badge tone="muted">durable retry queue</Badge>
+          </div>
+          <p className="tf-muted">
+            Stream audit events to an OTLP/HTTP collector, syslog receiver, or webhook. Failed
+            deliveries retry with exponential backoff (up to 8 attempts).
+          </p>
+          <div className="tf-actions">
+            <input className="tf-input" style={{ maxWidth: 160 }} placeholder="Name" aria-label="Audit export name" value={exportName} onChange={(event) => setExportName(event.target.value)} />
+            <select className="tf-select" style={{ maxWidth: 140 }} aria-label="Audit export kind" value={exportKind} onChange={(event) => setExportKind(event.target.value as typeof exportKind)}>
+              <option value="otlp_http">OTLP HTTP</option>
+              <option value="syslog_udp">Syslog UDP</option>
+              <option value="webhook">Webhook</option>
+            </select>
+            <input className="tf-input" style={{ maxWidth: 340 }} placeholder={exportKind === "syslog_udp" ? "host:514" : "https://collector.example/v1/logs"} aria-label="Audit export endpoint" value={exportEndpoint} onChange={(event) => setExportEndpoint(event.target.value)} />
+            <Button variant="primary" onClick={() => createAuditExport.mutate()} disabled={createAuditExport.isPending || !exportName.trim() || !exportEndpoint.trim()}>
+              {createAuditExport.isPending ? "Adding…" : "Add target"}
+            </Button>
+          </div>
+          <div className="tf-list" style={{ marginTop: 12 }}>
+            {auditExports.data?.items.map((target) => (
+              <div className="tf-list-row" key={target.id}>
+                <div>
+                  <strong>{target.name}</strong>
+                  <div className="tf-mono tf-muted">{target.kind} · {target.endpoint}</div>
+                </div>
+                <div className="tf-actions">
+                  <Badge tone={target.enabled ? "ok" : "muted"}>{target.enabled ? "enabled" : "disabled"}</Badge>
+                  <Button variant="danger" onClick={() => removeAuditExport.mutate(target.id)} disabled={removeAuditExport.isPending}>Remove</Button>
+                </div>
+              </div>
+            ))}
+            {!auditExports.data?.items.length ? <p className="tf-muted">No audit export targets yet.</p> : null}
+          </div>
+          {auditDeliveries.data ? (
+            <div style={{ marginTop: 16 }}>
+              <div className="tf-actions" style={{ justifyContent: "space-between" }}>
+                <div className="tf-muted">
+                  pending {auditDeliveries.data.summary.pending ?? 0} · delivered {auditDeliveries.data.summary.delivered ?? 0} · dead {auditDeliveries.data.summary.dead ?? 0}
+                </div>
+                <Button onClick={() => retryAuditExports.mutate()} disabled={retryAuditExports.isPending}>
+                  {retryAuditExports.isPending ? "Retrying…" : "Retry pending/dead"}
+                </Button>
+              </div>
+              <div className="tf-list" style={{ marginTop: 8 }}>
+                {auditDeliveries.data.items.slice(0, 8).map((delivery) => (
+                  <div className="tf-list-row" key={delivery.id}>
+                    <div>
+                      <div className="tf-mono">{delivery.targetName ?? "target"} · {delivery.auditEventId.slice(0, 8)}</div>
+                      <div className="tf-muted">attempts {delivery.attempts}{delivery.lastError ? ` · ${delivery.lastError}` : ""}</div>
+                    </div>
+                    <Badge tone={delivery.status === "delivered" ? "ok" : delivery.status === "dead" ? "bad" : "warn"}>{delivery.status}</Badge>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </Card>
       ) : null}
     </>
   );

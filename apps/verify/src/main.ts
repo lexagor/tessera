@@ -1,5 +1,6 @@
 import {
   verifyAction,
+  verifyArchiveBytes,
   verifyChain,
   verifyReceipt,
   type ChainEntry,
@@ -431,3 +432,97 @@ if (mobileNav) {
     if (window.innerWidth > 860 && mobileNav.open) mobileNav.open = false;
   });
 }
+
+let archiveWorker: Worker | null = null;
+let archiveRequestId = 0;
+
+function verifyArchiveOffThread(bytes: Uint8Array): Promise<Awaited<ReturnType<typeof verifyArchiveBytes>>> {
+  if (typeof Worker === "undefined") return verifyArchiveBytes(bytes);
+  if (!archiveWorker) {
+    archiveWorker = new Worker(new URL("./verify.worker.ts", import.meta.url), { type: "module" });
+  }
+  const worker = archiveWorker;
+  const id = ++archiveRequestId;
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      worker.removeEventListener("message", onMessage);
+      worker.removeEventListener("error", onError);
+      clearTimeout(timer);
+    };
+    const fail = (message: string) => {
+      cleanup();
+      archiveWorker = null;
+      worker.terminate();
+      reject(new Error(message));
+    };
+    const timer = setTimeout(() => fail("Verifier worker timed out"), 120_000);
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as {
+        id?: number;
+        result?: Awaited<ReturnType<typeof verifyArchiveBytes>>;
+        error?: string;
+      };
+      if (!data || data.id !== id) return;
+      cleanup();
+      if (data.error) reject(new Error(data.error));
+      else if (data.result) resolve(data.result);
+      else reject(new Error("Verifier worker returned no result"));
+    };
+    const onError = (event: ErrorEvent) => fail(event.message || "Verifier worker failed");
+    worker.addEventListener("message", onMessage);
+    worker.addEventListener("error", onError);
+    // Clone (do not transfer) so the caller can fall back to main-thread verification.
+    worker.postMessage({ id, bytes });
+  });
+}
+
+const archiveFile = document.getElementById("archive-file") as HTMLInputElement | null;
+const archiveResult = document.getElementById("archive-result");
+archiveFile?.addEventListener("change", async () => {
+  if (!archiveResult) return;
+  const file = archiveFile.files?.[0];
+  if (!file) return;
+  archiveResult.hidden = false;
+  if (file.size > 100 * 1024 * 1024) {
+    archiveResult.innerHTML = `<div class="verdict invalid">Archive is too large</div><pre>Evidence archives are capped at 100 MB for local browser verification.</pre>`;
+    return;
+  }
+  archiveResult.textContent = "Verifying archive locally…";
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let result;
+    try {
+      result = await verifyArchiveOffThread(bytes);
+    } catch {
+      result = await verifyArchiveBytes(bytes);
+    }
+    const checks = result.checks
+      .map(
+        (check) =>
+          `<li><code>${escapeHtml(check.name)}</code> — ${check.ok ? "ok" : "failed"}</li>`,
+      )
+      .join("");
+    const errors = result.errors.length
+      ? `<div class="tamper-note" style="margin-top:10px"><strong>Errors</strong><ul>${result.errors
+          .slice(0, 12)
+          .map((item) => `<li>${escapeHtml(item)}</li>`)
+          .join("")}</ul></div>`
+      : "";
+    archiveResult.innerHTML = `<div class="verdict ${result.valid ? "valid" : "invalid"}">${
+      result.valid ? "Valid archive" : "Archive verification failed"
+    }</div>
+      <div class="facts" style="margin:12px 0">
+        ${result.tenant ? `<div class="fact"><small>Tenant</small><strong>${escapeHtml(result.tenant)}</strong></div>` : ""}
+        ${result.agents !== undefined ? `<div class="fact"><small>Agents</small><strong>${result.agents}</strong></div>` : ""}
+        ${result.receipts !== undefined ? `<div class="fact"><small>Receipts</small><strong>${result.receipts}</strong></div>` : ""}
+        ${result.signer ? `<div class="fact"><small>Signer</small><strong>${escapeHtml(result.signer)}</strong></div>` : ""}
+        ${result.merkleRoot ? `<div class="fact"><small>Merkle root</small><strong>${escapeHtml(result.merkleRoot)}</strong></div>` : ""}
+      </div>
+      ${errors}
+      ${checks ? `<details open><summary>Checks</summary><ul>${checks}</ul></details>` : ""}`;
+  } catch (error) {
+    archiveResult.innerHTML = `<div class="verdict invalid">Could not verify archive</div><pre>${escapeHtml(
+      error instanceof Error ? error.message : String(error),
+    )}</pre>`;
+  }
+});

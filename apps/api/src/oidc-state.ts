@@ -10,6 +10,8 @@ export interface OidcState {
   nonce: string;
   verifier: string;
   issuedAt: number;
+  /** Set when the login started from a per-org SSO configuration. */
+  ssoOrgId?: string | null;
 }
 
 function secret(): string {
@@ -24,7 +26,12 @@ function signature(payload: string): string {
   return createHmac("sha256", secret()).update(payload).digest("base64url");
 }
 
-export function encodeOidcState(input: { state: string; nonce: string; verifier: string }): string {
+export function encodeOidcState(input: {
+  state: string;
+  nonce: string;
+  verifier: string;
+  ssoOrgId?: string | null;
+}): string {
   const payload = Buffer.from(
     JSON.stringify({
       version: 1,
@@ -32,6 +39,7 @@ export function encodeOidcState(input: { state: string; nonce: string; verifier:
       nonce: input.nonce,
       verifier: input.verifier,
       issuedAt: Math.floor(Date.now() / 1000),
+      ...(input.ssoOrgId ? { ssoOrgId: input.ssoOrgId } : {}),
     }),
   ).toString("base64url");
   return `${payload}.${signature(payload)}`;
@@ -75,5 +83,8 @@ export function decodeOidcState(raw: string): OidcState | null {
     nonce: value.nonce,
     verifier: value.verifier,
     issuedAt: value.issuedAt,
+    ...(typeof value.ssoOrgId === "string" && /^[0-9a-f-]{36}$/i.test(value.ssoOrgId)
+      ? { ssoOrgId: value.ssoOrgId }
+      : {}),
   };
 }

@@ -122,18 +122,31 @@ pub async fn build_service(cfg: &BrokerConfig) -> Result<Arc<AuthorizeService>, 
         Some(url) => Arc::new(RedisCache::connect(url).await?),
         None => Arc::new(MemoryCache::with_capacity(100_000)),
     };
+    let authority_issuer = std::env::var("TESSERA_AUTHORITY_ISSUER")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "tessera-api".to_string());
+    let authority_audience = std::env::var("TESSERA_AUTHORITY_AUDIENCE")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "tessera-broker".to_string());
     let authority = crate::authority::AuthorityVerifier {
         keys: authority_keys,
-        issuer: std::env::var("TESSERA_AUTHORITY_ISSUER")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "tessera-api".to_string()),
-        audience: std::env::var("TESSERA_AUTHORITY_AUDIENCE")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "tessera-broker".to_string()),
+        issuer: authority_issuer,
+        audience: authority_audience.clone(),
         require_token: authority_require_token,
         replay: authority_replay,
+        oidc_jwks_url: std::env::var("OIDC_JWKS_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty()),
+        oidc_issuer: std::env::var("OIDC_ISSUER")
+            .ok()
+            .filter(|value| !value.trim().is_empty()),
+        oidc_audience: std::env::var("OIDC_AUDIENCE")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or(Some(authority_audience)),
+        jwks_cache: Arc::new(tokio::sync::Mutex::new(None)),
     };
 
     let secrets = match &cfg.tenant_secret_enc_key {

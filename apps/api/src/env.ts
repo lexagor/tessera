@@ -40,6 +40,12 @@ const schema = z.object({
   ),
   EVIDENCE_S3_PREFIX: z.string().default("evidence"),
   EVIDENCE_S3_FORCE_PATH_STYLE: bool,
+  EVIDENCE_S3_OBJECT_LOCK_MODE: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.enum(["GOVERNANCE", "COMPLIANCE"]).optional(),
+  ),
+  EVIDENCE_S3_OBJECT_LOCK_DAYS: z.coerce.number().int().min(0).max(36500).default(0),
+  EVIDENCE_S3_LEGAL_HOLD: bool,
   CONTROL_PLANE_RLS: bool,
   TRUST_PROXY: bool,
   MAX_REQUEST_BYTES: z.coerce.number().int().min(1_024).default(2_097_152),
@@ -91,6 +97,34 @@ const schema = z.object({
     z.string().min(32).optional(),
   ),
   OIDC_ALLOW_EMAIL_LINKING: bool,
+  APPROVAL_ACTION_SECRET: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(32).optional(),
+  ),
+  SLACK_SIGNING_SECRET: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().optional(),
+  ),
+  SLACK_BOT_TOKEN: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().optional(),
+  ),
+  TEAMS_ACTION_SECRET: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().optional(),
+  ),
+  WORKLOAD_OIDC_JWKS_URL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
+  WORKLOAD_OIDC_ISSUER: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().optional(),
+  ),
+  WORKLOAD_OIDC_AUDIENCE: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().optional(),
+  ),
   BOOTSTRAP_EMAIL: z.preprocess(
     (value) => (value === "" ? undefined : value),
     z.string().email().optional(),

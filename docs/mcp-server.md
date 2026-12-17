@@ -66,6 +66,10 @@ The image starts with no environment variables and speaks stdio. `glama.json` at
 root names the maintainer for claiming the Glama listing. Glama wraps stdio servers in its hosted
 Streamable-HTTP gateway; the server itself has no listening port.
 
+The listing is live at <https://glama.ai/mcp/servers/lexagor/tessera>. On Glama you can browse the
+server's tools and check its quality score, and test it online using
+[MCP Inspector](https://glama.ai/mcp/inspector).
+
 ## Guarantees and limits
 
 Each tool runs the published `@tessera-verify/verify` code path locally. A valid result means the

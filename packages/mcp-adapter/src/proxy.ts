@@ -20,11 +20,32 @@ export interface HttpToolProxyOptions {
 }
 
 function routePath(path: string, args: Record<string, unknown>): string {
-  return path.replace(/\{([^}]+)\}/g, (_, key: string) => {
+  let output = "";
+  let cursor = 0;
+  while (cursor < path.length) {
+    const start = path.indexOf("{", cursor);
+    if (start === -1) {
+      output += path.slice(cursor);
+      break;
+    }
+    const end = path.indexOf("}", start + 1);
+    if (end === -1) {
+      output += path.slice(cursor);
+      break;
+    }
+    output += path.slice(cursor, start);
+    const key = path.slice(start + 1, end);
+    if (!key || key.includes("{")) {
+      output += path.slice(start, end + 1);
+      cursor = end + 1;
+      continue;
+    }
     const value = args[key];
     if (value === undefined || value === null) throw new Error(`missing path argument '${key}'`);
-    return encodeURIComponent(String(value));
-  });
+    output += encodeURIComponent(String(value));
+    cursor = end + 1;
+  }
+  return output;
 }
 
 /**

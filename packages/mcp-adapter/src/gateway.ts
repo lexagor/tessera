@@ -46,16 +46,35 @@ export function redactArguments(
 ): Record<string, unknown> {
   if (!fields.length) return args;
   const clone = structuredClone(args ?? {});
+  const forbidden = new Set(["__proto__", "prototype", "constructor"]);
   for (const field of fields) {
     const parts = field.split(".").filter(Boolean);
+    if (!parts.length || parts.some((part) => forbidden.has(part))) continue;
     let cursor: Record<string, any> = clone;
+    let blocked = false;
     for (let index = 0; index < parts.length - 1; index += 1) {
-      const next = cursor[parts[index]!];
-      if (!next || typeof next !== "object") break;
+      const key = parts[index]!;
+      if (!Object.prototype.hasOwnProperty.call(cursor, key)) {
+        blocked = true;
+        break;
+      }
+      const next = cursor[key];
+      if (!next || typeof next !== "object" || Array.isArray(next)) {
+        blocked = true;
+        break;
+      }
       cursor = next;
     }
+    if (blocked) continue;
     const last = parts.at(-1);
-    if (last && Object.prototype.hasOwnProperty.call(cursor, last)) cursor[last] = "[REDACTED]";
+    if (last && Object.prototype.hasOwnProperty.call(cursor, last)) {
+      Object.defineProperty(cursor, last, {
+        value: "[REDACTED]",
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
   }
   return clone;
 }

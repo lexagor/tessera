@@ -69,6 +69,8 @@ async function main(): Promise<void> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (tenantKey) headers.authorization = `Bearer ${tenantKey}`;
   if (tenant) headers["x-tessera-tenant"] = tenant;
+  // The user explicitly passes a fixture file and broker URL; sending the fixture is the CLI's purpose.
+  // codeql[js/file-data-in-outbound-network-request]
   const response = await fetch(`${brokerUrl}/v1/policies/simulate`, {
     method: "POST",
     headers,

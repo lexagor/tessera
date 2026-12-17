@@ -197,7 +197,7 @@ async function createScheduledPack(input: {
       body: JSON.stringify({
         text: `Tessera evidence pack ready: ${input.orgName} / ${input.environment.name} — ${summary.readiness.score}% coverage. ${packUrl}`,
       }),
-    }).catch((error) => console.error("slack evidence delivery failed", error));
+    }).catch(() => console.error("slack evidence delivery failed"));
   }
   return { id, summary };
 }

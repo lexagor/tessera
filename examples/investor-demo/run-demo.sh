@@ -10,7 +10,7 @@ BROKER_PORT="${BROKER_PORT:-8799}"
 MOCK_STRIPE_PORT="${MOCK_STRIPE_PORT:-12111}"
 OUT_DIR="${OUT_DIR:-/tmp/tessera-investor-demo}"
 
-for required in node curl; do
+for required in node curl openssl; do
   command -v "$required" >/dev/null 2>&1 || { echo "missing $required" >&2; exit 1; }
 done
 

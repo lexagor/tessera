@@ -138,6 +138,10 @@ if (auth.decision !== "allow" || auth.credential?.material?.kind !== "grant") {
   console.error("expected an allowed grant:", auth);
   process.exit(1);
 }
+if (auth.receipt?.attestation?.signerKeyId && String(auth.receipt.attestation.signerKeyId) !== signer) {
+  console.error("allowed receipt signer does not match the denial receipt signer");
+  process.exit(1);
+}
 const grant = auth.credential.material;
 const proxied = await api("/v1/proxy", {
   method: "POST",

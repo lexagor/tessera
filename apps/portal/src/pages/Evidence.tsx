@@ -50,6 +50,7 @@ export function EvidencePage() {
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduleRecipients, setScheduleRecipients] = useState("");
   const [scheduleSlack, setScheduleSlack] = useState("");
+  const [scheduleSlackClear, setScheduleSlackClear] = useState(false);
   const [scheduleNotice, setScheduleNotice] = useState<string | null>(null);
 
   const readiness = useQuery({
@@ -93,13 +94,18 @@ export function EvidencePage() {
           frameworks: FRAMEWORK_OPTIONS.map((item) => item.id),
           sinceDays: 30,
           recipients: scheduleRecipients.split(",").map((item) => item.trim()).filter(Boolean),
-          ...(scheduleSlack.trim() ? { slackWebhookUrl: scheduleSlack.trim() } : {}),
+          ...(scheduleSlackClear
+            ? { slackWebhookUrl: "" }
+            : scheduleSlack.trim()
+              ? { slackWebhookUrl: scheduleSlack.trim() }
+              : {}),
         }),
       }),
     onSuccess: async () => {
       setError(null);
       setScheduleNotice("Evidence schedule saved.");
       setScheduleSlack("");
+      setScheduleSlackClear(false);
       await queryClient.invalidateQueries({ queryKey: ["evidence-schedule"] });
     },
     onError: (err) => setError(err instanceof Error ? err.message : String(err)),
@@ -278,7 +284,26 @@ export function EvidencePage() {
             <input className="tf-input" value={scheduleRecipients} onChange={(event) => setScheduleRecipients(event.target.value)} placeholder="security@company.com" />
           </label>
           <label className="tf-field" style={{ gridColumn: "1 / -1" }}>Slack webhook URL (optional{schedule.data?.hasSlackWebhook ? " · configured" : ""})
-            <input className="tf-input" value={scheduleSlack} onChange={(event) => setScheduleSlack(event.target.value)} placeholder="https://hooks.slack.com/services/…" />
+            <input
+              className="tf-input"
+              type="password"
+              value={scheduleSlack}
+              onChange={(event) => {
+                setScheduleSlack(event.target.value);
+                setScheduleSlackClear(false);
+              }}
+              placeholder={schedule.data?.hasSlackWebhook ? "Paste a new URL to replace" : "https://hooks.slack.com/services/…"}
+            />
+            {schedule.data?.hasSlackWebhook ? (
+              <span className="tf-check" style={{ marginTop: 4 }}>
+                <input
+                  type="checkbox"
+                  checked={scheduleSlackClear}
+                  onChange={(event) => setScheduleSlackClear(event.target.checked)}
+                />
+                Remove Slack webhook
+              </span>
+            ) : null}
           </label>
         </div>
         <div className="tf-actions" style={{ marginTop: 12 }}>

@@ -1,6 +1,6 @@
 import { uuid } from "./crypto.js";
 import * as broker from "./broker.js";
-import { db } from "./db.js";
+import { db, runAfterCommit, withDetachedAdminContext } from "./db.js";
 import type { Environment } from "./types.js";
 import { emitWebhook } from "./webhooks.js";
 
@@ -15,33 +15,35 @@ async function verifyPersistedAction(
   environmentId: string,
 ): Promise<void> {
   try {
-    const rows = await db()`
-      SELECT payload FROM actions
-       WHERE action_id = ${actionId} AND environment_id = ${environmentId}
-    `;
-    const payload = rows[0]?.payload as
-      | { authorization?: Parameters<typeof broker.verifyRecord>[0]; outcome?: Parameters<typeof broker.verifyRecord>[1] }
-      | undefined;
-    if (!payload?.authorization) return;
-    const verification = await broker.verifyRecord(
-      payload.authorization,
-      payload.outcome ?? null,
-    );
-    if (verification.valid) {
-      await db()`
-        UPDATE actions
-           SET verified = true,
-               verified_at = COALESCE(verified_at, now())
+    await withDetachedAdminContext(async () => {
+      const rows = await db()`
+        SELECT payload FROM actions
          WHERE action_id = ${actionId} AND environment_id = ${environmentId}
       `;
-    } else {
-      await db()`
-        UPDATE actions
-           SET verified = false,
-               verified_at = NULL
-         WHERE action_id = ${actionId} AND environment_id = ${environmentId}
-      `;
-    }
+      const payload = rows[0]?.payload as
+        | { authorization?: Parameters<typeof broker.verifyRecord>[0]; outcome?: Parameters<typeof broker.verifyRecord>[1] }
+        | undefined;
+      if (!payload?.authorization) return;
+      const verification = await broker.verifyRecord(
+        payload.authorization,
+        payload.outcome ?? null,
+      );
+      if (verification.valid) {
+        await db()`
+          UPDATE actions
+             SET verified = true,
+                 verified_at = COALESCE(verified_at, now())
+           WHERE action_id = ${actionId} AND environment_id = ${environmentId}
+        `;
+      } else {
+        await db()`
+          UPDATE actions
+             SET verified = false,
+                 verified_at = NULL
+           WHERE action_id = ${actionId} AND environment_id = ${environmentId}
+        `;
+      }
+    });
   } catch {
     // Leave the stored verification state as it is; a later check or detail view retries.
   }
@@ -121,8 +123,9 @@ export async function persistAction(
       allowed = usage_daily.allowed + EXCLUDED.allowed,
       denied = usage_daily.denied + EXCLUDED.denied
   `;
-  // Off the response path: a slow broker verification must not stall an authorized action.
-  void verifyPersistedAction(actionId, environment.id);
+  // Off the response path, and only after the tenant transaction commits so the detached
+  // verifier can see the new action row.
+  runAfterCommit(() => verifyPersistedAction(actionId, environment.id));
 }
 
 export async function persistOutcome(
@@ -145,19 +148,18 @@ export async function persistOutcome(
        AND environment_id = ${environment.id}
     RETURNING action_id, agent_id, tool
   `;
-  if (updated[0]) {
+  const updatedRow = updated[0];
+  if (updatedRow) {
+    const actionId = String(updatedRow.action_id);
     void emitWebhook(environment.org_id, "action.completed", {
-      actionId: updated[0].action_id as string,
+      actionId,
       environmentId: environment.id,
-      agentId: updated[0].agent_id as string,
-      tool: updated[0].tool as string,
+      agentId: String(updatedRow.agent_id),
+      tool: String(updatedRow.tool),
       outcomeStatus: String(outcome.status ?? "unknown"),
       outcomeReceiptId: String(response.receiptId ?? ""),
       completedAt: outcome.completedAt ?? new Date().toISOString(),
     });
-    void verifyPersistedAction(
-      updated[0].action_id as string,
-      environment.id,
-    );
+    runAfterCommit(() => verifyPersistedAction(actionId, environment.id));
   }
 }

@@ -9,6 +9,7 @@ import { env, isProduction } from "./env.js";
 
 let client: Sql | null = null;
 const transactionScope = new AsyncLocalStorage<Sql>();
+const afterCommitScope = new AsyncLocalStorage<Array<() => Promise<void> | void>>();
 
 export const controlPlaneRlsEnabled = env.CONTROL_PLANE_RLS;
 
@@ -111,17 +112,36 @@ export async function assertProductionDatabaseRole(): Promise<void> {
   }
 }
 
+/** Schedule work that must run only after the current transaction commits. */
+export function runAfterCommit(fn: () => Promise<void> | void): void {
+  const callbacks = afterCommitScope.getStore();
+  if (callbacks) {
+    callbacks.push(fn);
+    return;
+  }
+  void Promise.resolve().then(fn).catch(() => {});
+}
+
+function flushAfterCommit(callbacks: Array<() => Promise<void> | void>): void {
+  for (const callback of callbacks) {
+    void Promise.resolve().then(callback).catch(() => {});
+  }
+}
+
 /** Run a tenant request inside a transaction with the control-plane RLS GUC set. */
 export async function withOrgContext<T>(orgId: string, fn: () => Promise<T>): Promise<T> {
   if (!controlPlaneRlsEnabled || transactionScope.getStore()) return fn();
-  return db().begin(async (tx) => {
+  const callbacks: Array<() => Promise<void> | void> = [];
+  const result = await (db().begin(async (tx) => {
     await tx`
       SELECT set_config('app.rls', '1', true),
              set_config('app.org_id', ${orgId}, true),
              set_config('app.admin', '0', true)
     `;
-    return transactionScope.run(tx as unknown as Sql, fn);
-  }) as unknown as Promise<T>;
+    return transactionScope.run(tx as unknown as Sql, () => afterCommitScope.run(callbacks, fn));
+  }) as unknown as Promise<T>);
+  flushAfterCommit(callbacks);
+  return result;
 }
 
 /**
@@ -135,7 +155,8 @@ export async function withOrgWriteLock<T>(orgId: string, fn: () => Promise<T>): 
     await existing`SELECT pg_advisory_xact_lock(hashtext(${orgId})::bigint)`;
     return fn();
   }
-  return db().begin(async (tx) => {
+  const callbacks: Array<() => Promise<void> | void> = [];
+  const result = await (db().begin(async (tx) => {
     if (controlPlaneRlsEnabled) {
       await tx`
         SELECT set_config('app.rls', '1', true),
@@ -144,34 +165,42 @@ export async function withOrgWriteLock<T>(orgId: string, fn: () => Promise<T>): 
       `;
     }
     await tx`SELECT pg_advisory_xact_lock(hashtext(${orgId})::bigint)`;
-    return transactionScope.run(tx as unknown as Sql, fn);
-  }) as unknown as Promise<T>;
+    return transactionScope.run(tx as unknown as Sql, () => afterCommitScope.run(callbacks, fn));
+  }) as unknown as Promise<T>);
+  flushAfterCommit(callbacks);
+  return result;
 }
 
 /** Run an explicitly privileged operation (identity bootstrap, cleanup, webhook worker). */
 export async function withAdminContext<T>(fn: () => Promise<T>): Promise<T> {
   if (!controlPlaneRlsEnabled || transactionScope.getStore()) return fn();
-  return db().begin(async (tx) => {
+  const callbacks: Array<() => Promise<void> | void> = [];
+  const result = await (db().begin(async (tx) => {
     await tx`
       SELECT set_config('app.rls', '1', true),
              set_config('app.org_id', '', true),
              set_config('app.admin', '1', true)
     `;
-    return transactionScope.run(tx as unknown as Sql, fn);
-  }) as unknown as Promise<T>;
+    return transactionScope.run(tx as unknown as Sql, () => afterCommitScope.run(callbacks, fn));
+  }) as unknown as Promise<T>);
+  flushAfterCommit(callbacks);
+  return result;
 }
 
 /** Open a separate privileged transaction even when a request transaction is active. */
 export async function withDetachedAdminContext<T>(fn: () => Promise<T>): Promise<T> {
   if (!controlPlaneRlsEnabled) return fn();
-  return connectRoot().begin(async (tx) => {
+  const callbacks: Array<() => Promise<void> | void> = [];
+  const result = await (connectRoot().begin(async (tx) => {
     await tx`
       SELECT set_config('app.rls', '1', true),
              set_config('app.org_id', '', true),
              set_config('app.admin', '1', true)
     `;
-    return transactionScope.run(tx as unknown as Sql, fn);
-  }) as unknown as Promise<T>;
+    return transactionScope.run(tx as unknown as Sql, () => afterCommitScope.run(callbacks, fn));
+  }) as unknown as Promise<T>);
+  flushAfterCommit(callbacks);
+  return result;
 }
 
 /** Escape hatch for code that must not inherit a request transaction (use deliberately). */

@@ -3,6 +3,37 @@ import { verifyArchiveBytes, type ArchiveVerificationResult } from "@tessera-ver
 
 import { Badge, Button, Card } from "@tessera/ui";
 
+const MAX_ARCHIVE_BYTES = 100 * 1024 * 1024;
+
+async function readLimitedBody(response: Response, maxBytes: number): Promise<Uint8Array> {
+  if (!response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > maxBytes) throw new Error("archive is larger than the 100 MB verification limit");
+    return bytes;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new Error("archive is larger than the 100 MB verification limit");
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
 export function ArchiveVerifier({ downloadUrl, compact = false }: { downloadUrl: string; compact?: boolean }) {
   const [result, setResult] = useState<ArchiveVerificationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -15,10 +46,8 @@ export function ArchiveVerifier({ downloadUrl, compact = false }: { downloadUrl:
       const response = await fetch(downloadUrl, { credentials: "include" });
       if (!response.ok) throw new Error(`archive download returned ${response.status}`);
       const declared = Number(response.headers.get("content-length") ?? 0);
-      const maxBytes = 100 * 1024 * 1024;
-      if (declared > maxBytes) throw new Error("archive is larger than the 100 MB verification limit");
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength > maxBytes) throw new Error("archive is larger than the 100 MB verification limit");
+      if (declared > MAX_ARCHIVE_BYTES) throw new Error("archive is larger than the 100 MB verification limit");
+      const bytes = await readLimitedBody(response, MAX_ARCHIVE_BYTES);
       const verified = await verifyArchiveBytes(bytes);
       setResult(verified);
     } catch (err) {

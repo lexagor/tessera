@@ -1,6 +1,6 @@
 import { uuid } from "./crypto.js";
 import * as broker from "./broker.js";
-import { db, withDetachedAdminContext } from "./db.js";
+import { db, runAfterCommit, withDetachedAdminContext } from "./db.js";
 import type { Environment } from "./types.js";
 import { emitWebhook } from "./webhooks.js";
 
@@ -123,8 +123,9 @@ export async function persistAction(
       allowed = usage_daily.allowed + EXCLUDED.allowed,
       denied = usage_daily.denied + EXCLUDED.denied
   `;
-  // Off the response path: a slow broker verification must not stall an authorized action.
-  void verifyPersistedAction(actionId, environment.id);
+  // Off the response path, and only after the tenant transaction commits so the detached
+  // verifier can see the new action row.
+  runAfterCommit(() => verifyPersistedAction(actionId, environment.id));
 }
 
 export async function persistOutcome(
@@ -147,19 +148,18 @@ export async function persistOutcome(
        AND environment_id = ${environment.id}
     RETURNING action_id, agent_id, tool
   `;
-  if (updated[0]) {
+  const updatedRow = updated[0];
+  if (updatedRow) {
+    const actionId = String(updatedRow.action_id);
     void emitWebhook(environment.org_id, "action.completed", {
-      actionId: updated[0].action_id as string,
+      actionId,
       environmentId: environment.id,
-      agentId: updated[0].agent_id as string,
-      tool: updated[0].tool as string,
+      agentId: String(updatedRow.agent_id),
+      tool: String(updatedRow.tool),
       outcomeStatus: String(outcome.status ?? "unknown"),
       outcomeReceiptId: String(response.receiptId ?? ""),
       completedAt: outcome.completedAt ?? new Date().toISOString(),
     });
-    void verifyPersistedAction(
-      updated[0].action_id as string,
-      environment.id,
-    );
+    runAfterCommit(() => verifyPersistedAction(actionId, environment.id));
   }
 }

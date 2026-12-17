@@ -17,7 +17,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit",
     "lint": "echo 'lint not configured'",
-    "test": "node --test test/*.test.mjs",
+    "test": "pnpm --filter @tessera-verify/mcp-server... build && node --test test/*.test.mjs",
     "clean": "rm -rf dist"
   },
   "dependencies": {

@@ -1,6 +1,6 @@
 import { uuid } from "./crypto.js";
 import * as broker from "./broker.js";
-import { db } from "./db.js";
+import { db, withDetachedAdminContext } from "./db.js";
 import type { Environment } from "./types.js";
 import { emitWebhook } from "./webhooks.js";
 
@@ -15,33 +15,35 @@ async function verifyPersistedAction(
   environmentId: string,
 ): Promise<void> {
   try {
-    const rows = await db()`
-      SELECT payload FROM actions
-       WHERE action_id = ${actionId} AND environment_id = ${environmentId}
-    `;
-    const payload = rows[0]?.payload as
-      | { authorization?: Parameters<typeof broker.verifyRecord>[0]; outcome?: Parameters<typeof broker.verifyRecord>[1] }
-      | undefined;
-    if (!payload?.authorization) return;
-    const verification = await broker.verifyRecord(
-      payload.authorization,
-      payload.outcome ?? null,
-    );
-    if (verification.valid) {
-      await db()`
-        UPDATE actions
-           SET verified = true,
-               verified_at = COALESCE(verified_at, now())
+    await withDetachedAdminContext(async () => {
+      const rows = await db()`
+        SELECT payload FROM actions
          WHERE action_id = ${actionId} AND environment_id = ${environmentId}
       `;
-    } else {
-      await db()`
-        UPDATE actions
-           SET verified = false,
-               verified_at = NULL
-         WHERE action_id = ${actionId} AND environment_id = ${environmentId}
-      `;
-    }
+      const payload = rows[0]?.payload as
+        | { authorization?: Parameters<typeof broker.verifyRecord>[0]; outcome?: Parameters<typeof broker.verifyRecord>[1] }
+        | undefined;
+      if (!payload?.authorization) return;
+      const verification = await broker.verifyRecord(
+        payload.authorization,
+        payload.outcome ?? null,
+      );
+      if (verification.valid) {
+        await db()`
+          UPDATE actions
+             SET verified = true,
+                 verified_at = COALESCE(verified_at, now())
+           WHERE action_id = ${actionId} AND environment_id = ${environmentId}
+        `;
+      } else {
+        await db()`
+          UPDATE actions
+             SET verified = false,
+                 verified_at = NULL
+           WHERE action_id = ${actionId} AND environment_id = ${environmentId}
+        `;
+      }
+    });
   } catch {
     // Leave the stored verification state as it is; a later check or detail view retries.
   }

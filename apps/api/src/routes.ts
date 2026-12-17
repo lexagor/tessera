@@ -59,6 +59,7 @@ import {
 import {
   buildEvidenceSummary,
   normalizeEvidenceFilters,
+  publicEvidenceSummary,
   type EvidencePackSummary,
 } from "./evidence.js";
 import { renderEvidenceReport } from "./evidence-report.js";
@@ -309,10 +310,11 @@ async function evidenceReviewRoom(packId: string, summary: EvidencePackSummary, 
 routes.get("/v1/public/evidence/:token", async (c) => {
   const pack = await sharedEvidencePack(c.req.param("token"));
   if (!pack) return fail(c, 404, "not_found", "Reviewer link is invalid or expired");
-  const summary = pack.summary as EvidencePackSummary;
-  if (!summary || summary.version !== 1) {
+  const rawSummary = pack.summary as EvidencePackSummary;
+  if (!rawSummary || rawSummary.version !== 1) {
     return fail(c, 409, "rebuild_required", "This pack predates reviewer reports; rebuild it");
   }
+  const summary = publicEvidenceSummary(rawSummary);
   c.header("x-robots-tag", "noindex");
   return c.json({
     pack: {
@@ -328,7 +330,7 @@ routes.get("/v1/public/evidence/:token", async (c) => {
     reportUrl: `/v1/public/evidence/${encodeURIComponent(c.req.param("token"))}/report`,
     verifyUrl: verifyBaseUrl,
     securityContact: "security@thetessera.xyz",
-    reviewRoom: await evidenceReviewRoom(String(pack.id), summary, false),
+    reviewRoom: await evidenceReviewRoom(String(pack.id), rawSummary, false),
   });
 });
 
@@ -482,10 +484,11 @@ routes.get("/v1/public/evidence/:token/download", async (c) => {
 routes.get("/v1/public/evidence/:token/report", async (c) => {
   const pack = await sharedEvidencePack(c.req.param("token"));
   if (!pack) return fail(c, 404, "not_found", "Reviewer link is invalid or expired");
-  const summary = pack.summary as EvidencePackSummary;
-  if (!summary || summary.version !== 1) {
+  const rawSummary = pack.summary as EvidencePackSummary;
+  if (!rawSummary || rawSummary.version !== 1) {
     return fail(c, 409, "rebuild_required", "This pack predates reviewer reports; rebuild it");
   }
+  const summary = publicEvidenceSummary(rawSummary);
   const html = renderEvidenceReport(
     summary,
     {
@@ -493,7 +496,8 @@ routes.get("/v1/public/evidence/:token/report", async (c) => {
       createdAt: String(pack.created_at),
       expiresAt: pack.expires_at ? String(pack.expires_at) : null,
     },
-    await evidenceReviewRoom(String(pack.id), summary, false),
+    await evidenceReviewRoom(String(pack.id), rawSummary, false),
+    { publicView: true },
   );
   return new Response(html, {
     status: 200,
@@ -1364,6 +1368,9 @@ routes.post("/v1/authorize", async (c) => {
   if (workload) {
     authorizeBody = { ...authorizeBody, userId: workload.subject };
     delete authorizeBody.principal;
+    // Workload identity is the authority for this call; never let a caller-supplied token
+    // override the bound workload subject.
+    delete authorizeBody.authorityToken;
   }
   try {
     if (auth.delegationMode === "owner") {
@@ -2339,37 +2346,41 @@ routes.patch("/v1/scim-groups/:id", requireRole("owner", "admin"), async (c) => 
   const s = session(c);
   const body = z.object({ role: z.enum(["admin", "member", "viewer"]) }).safeParse(await requestBody(c));
   if (!body.success) return fail(c, 400, "invalid_request", "role must be admin, member, or viewer");
-  const rows = await db()`
-    UPDATE scim_groups SET role = ${body.data.role}, updated_at = now()
-     WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id}
-     RETURNING id, display_name, role, members
-  `;
-  if (!rows[0]) return fail(c, 404, "not_found", "SCIM group not found");
-  const memberIds = Array.isArray(rows[0].members)
-    ? (rows[0].members as unknown[]).filter((value): value is string => typeof value === "string")
-    : [];
-  let updatedMembers = 0;
-  for (const memberId of memberIds) {
-    const updated = await db()`
-      UPDATE memberships SET role = ${body.data.role}
-       WHERE org_id = ${s.org.id} AND user_id = ${memberId} AND role <> 'owner'
-       RETURNING user_id
+  const outcome = await withOrgWriteLock(s.org.id, async () => {
+    const rows = await db()`
+      UPDATE scim_groups SET role = ${body.data.role}, updated_at = now()
+       WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id}
+       RETURNING id, display_name, role, members
     `;
-    updatedMembers += updated.length;
-  }
+    if (!rows[0]) return null;
+    const memberIds = Array.isArray(rows[0].members)
+      ? (rows[0].members as unknown[]).filter((value): value is string => typeof value === "string")
+      : [];
+    let updatedMembers = 0;
+    for (const memberId of memberIds) {
+      const updated = await db()`
+        UPDATE memberships SET role = ${body.data.role}
+         WHERE org_id = ${s.org.id} AND user_id = ${memberId} AND role <> 'owner'
+         RETURNING user_id
+      `;
+      updatedMembers += updated.length;
+    }
+    return {
+      id: String(rows[0].id),
+      displayName: String(rows[0].display_name),
+      role: String(rows[0].role),
+      updatedMembers,
+    };
+  });
+  if (!outcome) return fail(c, 404, "not_found", "SCIM group not found");
   await audit({
     orgId: s.org.id,
     actorUserId: s.user.id,
     action: "scim.group_role_updated",
-    target: String(rows[0].id),
-    details: { role: body.data.role, updatedMembers },
+    target: outcome.id,
+    details: { role: body.data.role, updatedMembers: outcome.updatedMembers },
   });
-  return c.json({
-    id: rows[0].id,
-    displayName: rows[0].display_name,
-    role: rows[0].role,
-    updatedMembers,
-  });
+  return c.json(outcome);
 });
 
 routes.get("/v1/sso", requireRole("owner", "admin"), async (c) => {

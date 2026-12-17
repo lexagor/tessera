@@ -778,18 +778,21 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   assert.equal(workloadCreated.status, 201);
   const workload = (await workloadCreated.json()) as { id: string; token: string };
   assert.ok(workload.token.startsWith("wt_"));
+  lastAuthorizeBodies.length = 0;
   const workloadAuthorize = await app.request("/v1/authorize", {
     method: "POST",
     headers: { "content-type": "application/json", "x-tessera-workload-token": workload.token },
     body: JSON.stringify({
       agentId: "billing-agent",
       userId: "ignored-by-workload",
+      authorityToken: "should-not-reach-broker",
       tool: "stripe.refunds.create",
       intent: "refund",
       args: { charge: "ch_1" },
     }),
   });
   assert.equal(workloadAuthorize.status, 200);
+  assert.equal("authorityToken" in (lastAuthorizeBodies.at(-1) ?? {}), false);
   const wrongAgentAuthorize = await app.request("/v1/authorize", {
     method: "POST",
     headers: { "content-type": "application/json", "x-tessera-workload-token": workload.token },
@@ -1043,7 +1046,9 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   const shareToken = shareUrl.split("/").pop()!;
   assert.equal((await app.request(`/v1/public/evidence/${shareToken}`)).status, 200);
   assert.equal((await app.request(`/v1/public/evidence/${shareToken}/download`)).status, 200);
-  assert.equal((await app.request(`/v1/public/evidence/${shareToken}/report`)).status, 200);
+  const publicReport = await app.request(`/v1/public/evidence/${shareToken}/report`);
+  assert.equal(publicReport.status, 200);
+  assert.equal((await publicReport.text()).includes("reviewer@example.com"), false);
   const publicComment = await app.request(`/v1/public/evidence/${shareToken}/comments`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1067,8 +1072,11 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   assert.match(acceptanceBody.summaryHash, /^[0-9a-f]{64}$/);
   const publicRoom = await app.request(`/v1/public/evidence/${shareToken}`);
   const publicRoomBody = (await publicRoom.json()) as {
-    reviewRoom: { comments: unknown[]; acceptance: { decision: string } };
+    pack: { summary: { recipients: string[] } };
+    reviewRoom: { summaryHash: string; comments: unknown[]; acceptance: { decision: string } };
   };
+  assert.deepEqual(publicRoomBody.pack.summary.recipients, []);
+  assert.equal(publicRoomBody.reviewRoom.summaryHash, acceptanceBody.summaryHash);
   assert.equal(publicRoomBody.reviewRoom.comments.length, 1);
   assert.equal(publicRoomBody.reviewRoom.acceptance.decision, "accepted_with_gaps");
   const memberReply = await app.request(`/v1/evidence-packs/${packBody.id}/comments`, {
@@ -1088,6 +1096,33 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
     200,
   );
   assert.equal((await app.request(`/v1/public/evidence/${shareToken}`)).status, 404);
+
+  const scheduleSave = await app.request(`/v1/evidence-schedule?environmentId=${environment.id}`, {
+    method: "PUT",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({
+      enabled: false,
+      cadence: "weekly",
+      frameworks: ["soc2"],
+      sinceDays: 30,
+      recipients: [],
+    }),
+  });
+  assert.equal(scheduleSave.status, 200);
+  const scheduleRun = await app.request(`/v1/evidence-schedule/run?environmentId=${environment.id}`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(scheduleRun.status, 200);
+  const scheduleRunBody = (await scheduleRun.json()) as { created: Array<{ id: string }> };
+  assert.equal(scheduleRunBody.created.length, 1);
+  const scheduledAudit = await db()`
+    SELECT action, actor_type FROM audit_log
+     WHERE org_id = ${meBody.org.id} AND action = 'evidence_pack.scheduled'
+     ORDER BY created_at DESC LIMIT 1
+  `;
+  assert.equal(scheduledAudit[0]?.actor_type, "system");
 
   // Residual fixes: tool metadata, environment freeze, SSO, SCIM role propagation,
   // audit export queue, risk step-up, signed approval links, and workload federation.

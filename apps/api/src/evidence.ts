@@ -914,3 +914,8 @@ export async function buildEvidenceSummary(
     },
   };
 }
+
+/** Public reviewer links must not expose internal email distribution lists. */
+export function publicEvidenceSummary(summary: EvidencePackSummary): EvidencePackSummary {
+  return { ...summary, recipients: [] };
+}

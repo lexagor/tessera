@@ -1,3 +1,4 @@
+import { audit } from "./audit.js";
 import * as broker from "./broker.js";
 import { decryptSecret, encryptSecret, uuid } from "./crypto.js";
 import { db } from "./db.js";
@@ -161,11 +162,13 @@ async function createScheduledPack(input: {
     VALUES (${id}, ${input.orgId}, ${input.environment.id}, 'ready', ${objectKey},
             ${db().json(filters as never)}, ${db().json(summary as never)}, NULL)
   `;
-  await db()`
-    INSERT INTO audit_log (id, org_id, actor_user_id, actor_type, action, target, details)
-    VALUES (${uuid()}, ${input.orgId}, NULL, 'system', 'evidence_pack.scheduled', ${id},
-            ${db().json({ environmentId: input.environment.id, bytes: archive.byteLength } as never)})
-  `;
+  await audit({
+    orgId: input.orgId,
+    actorType: "system",
+    action: "evidence_pack.scheduled",
+    target: id,
+    details: { environmentId: input.environment.id, bytes: archive.byteLength },
+  });
   void emitWebhook(input.orgId, "evidence_pack.created", {
     evidencePackId: id,
     environmentId: input.environment.id,
@@ -245,6 +248,14 @@ export async function runDueEvidencePackSchedules(
       (item: unknown): item is FrameworkId => FRAMEWORK_IDS.includes(item as FrameworkId),
     );
     try {
+      let slackWebhookUrl: string | null = null;
+      if (row.slack_webhook_enc) {
+        try {
+          slackWebhookUrl = decryptSecret(String(row.slack_webhook_enc));
+        } catch {
+          slackWebhookUrl = null;
+        }
+      }
       const pack = await createScheduledPack({
         orgId: String(row.org_id),
         orgName: String(row.org_name),
@@ -252,10 +263,16 @@ export async function runDueEvidencePackSchedules(
         frameworks,
         sinceDays: Number(row.since_days ?? 30),
         recipients: Array.isArray(row.recipients) ? row.recipients.map(String) : [],
-        slackWebhookUrl: row.slack_webhook_enc ? decryptSecret(String(row.slack_webhook_enc)) : null,
+        slackWebhookUrl,
       });
       created.push({ id: pack.id, environmentId: environment.id });
     } catch (error) {
+      // Retry a failed scheduled pack sooner than the next cadence window.
+      await db()`
+        UPDATE evidence_pack_schedules
+           SET next_run_at = ${new Date(now.getTime() + 5 * 60_000).toISOString()}, updated_at = now()
+         WHERE id = ${row.id as string} AND next_run_at = ${next}
+      `.catch(() => {});
       console.error("scheduled evidence pack failed", error);
     }
   }

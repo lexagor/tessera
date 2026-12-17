@@ -120,10 +120,13 @@ export function renderEvidenceReport(
       acceptanceDigest: string;
     } | null;
   } | null,
+  options: { publicView?: boolean } = {},
 ): string {
-  const recipientLine = summary.recipients.length
-    ? `Recipients: ${summary.recipients.join(", ")}`
-    : "Internal evidence pack";
+  const recipientLine = options.publicView
+    ? "Shared reviewer copy"
+    : summary.recipients.length
+      ? `Recipients: ${summary.recipients.join(", ")}`
+      : "Internal evidence pack";
   return `<!doctype html>
 <html lang="en">
 <head>

@@ -14,7 +14,11 @@ export function ArchiveVerifier({ downloadUrl, compact = false }: { downloadUrl:
     try {
       const response = await fetch(downloadUrl, { credentials: "include" });
       if (!response.ok) throw new Error(`archive download returned ${response.status}`);
+      const declared = Number(response.headers.get("content-length") ?? 0);
+      const maxBytes = 100 * 1024 * 1024;
+      if (declared > maxBytes) throw new Error("archive is larger than the 100 MB verification limit");
       const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength > maxBytes) throw new Error("archive is larger than the 100 MB verification limit");
       const verified = await verifyArchiveBytes(bytes);
       setResult(verified);
     } catch (err) {

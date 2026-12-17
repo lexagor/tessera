@@ -41,6 +41,7 @@ export function TransitionsPage() {
   const queryClient = useQueryClient();
   const canManage = me.role === "owner" || me.role === "admin";
   const [drillNotice, setDrillNotice] = useState<string | null>(null);
+  const [drillError, setDrillError] = useState<string | null>(null);
   const drills = useQuery({
     queryKey: ["revocation-drills", environmentId],
     queryFn: () =>
@@ -56,8 +57,13 @@ export function TransitionsPage() {
         { method: "POST", body: "{}" },
       ),
     onSuccess: async (result) => {
+      setDrillError(null);
       setDrillNotice(`Revocation drill ${result.status}. Signed report digest ${shortHash(result.reportDigest, 16)}.`);
       await queryClient.invalidateQueries({ queryKey: ["revocation-drills"] });
+    },
+    onError: (err) => {
+      setDrillNotice(null);
+      setDrillError(err instanceof Error ? err.message : String(err));
     },
   });
   const query = useQuery({
@@ -92,7 +98,8 @@ export function TransitionsPage() {
           </>
         }
       />
-      {drillNotice ? <div className="tf-notice ok" role="status"><span>{drillNotice}</span></div> : null}
+      <ErrorBanner message={drillError} />
+      {drillNotice ? <div className={`tf-notice ${drillNotice.startsWith("Revocation drill failed") ? "warn" : "ok"}`} role="status"><span>{drillNotice}</span></div> : null}
       <ErrorBanner
         message={
           query.isError

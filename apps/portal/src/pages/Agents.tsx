@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { api, environmentQuery, type ActionSummary, type AgentSummary } from "../api";
 import { useWorkspace } from "../App";
-import { Badge, Button, Card, EmptyState, ErrorState, PageHeader, Skeleton, formatDate } from "@tessera/ui";
+import { Badge, Button, Card, EmptyState, ErrorBanner, ErrorState, PageHeader, Skeleton, formatDate } from "@tessera/ui";
 import { RiskBadge, Sparkline } from "../components/Charts";
 import { relativeTime, riskForTool, riskRank, type RiskLevel } from "../lib/risk";
 
@@ -28,6 +28,7 @@ export function AgentsPage() {
   const queryClient = useQueryClient();
   const canManage = me.role === "owner" || me.role === "admin";
   const [freezeNotice, setFreezeNotice] = useState<string | null>(null);
+  const [freezeError, setFreezeError] = useState<string | null>(null);
   const [workloadName, setWorkloadName] = useState("");
   const [workloadAgentId, setWorkloadAgentId] = useState("");
   const [workloadIssuer, setWorkloadIssuer] = useState("");
@@ -37,6 +38,7 @@ export function AgentsPage() {
   const [workloadAudience, setWorkloadAudience] = useState("");
   const [workloadToken, setWorkloadToken] = useState<string | null>(null);
   const [workloadNotice, setWorkloadNotice] = useState<string | null>(null);
+  const [workloadError, setWorkloadError] = useState<string | null>(null);
   const agents = useQuery({
     queryKey: ["agents", environmentId],
     queryFn: () => api<{ items: AgentSummary[] }>(`/v1/agents${environmentQuery(environmentId)}`),
@@ -73,8 +75,13 @@ export function AgentsPage() {
         body: JSON.stringify({ reason: thaw ? undefined : "incident response freeze" }),
       }),
     onSuccess: async (_data, thaw) => {
+      setFreezeError(null);
       setFreezeNotice(thaw ? "Environment thawed." : "Environment frozen. New agent authorizations are blocked.");
       await queryClient.invalidateQueries({ queryKey: ["environment-freeze"] });
+    },
+    onError: (err) => {
+      setFreezeNotice(null);
+      setFreezeError(err instanceof Error ? err.message : String(err));
     },
   });
   const workloadIdentities = useQuery({
@@ -114,6 +121,7 @@ export function AgentsPage() {
         },
       ),
     onSuccess: async (result) => {
+      setWorkloadError(null);
       setWorkloadToken(result.token);
       setWorkloadName("");
       setWorkloadAgentId("");
@@ -123,7 +131,10 @@ export function AgentsPage() {
       setWorkloadNotice("Workload identity created. Store the token now; it is shown once.");
       await queryClient.invalidateQueries({ queryKey: ["workload-identities"] });
     },
-    onError: (err) => setWorkloadNotice(err instanceof Error ? err.message : String(err)),
+    onError: (err) => {
+      setWorkloadNotice(null);
+      setWorkloadError(err instanceof Error ? err.message : String(err));
+    },
   });
   const revokeWorkload = useMutation({
     mutationFn: (id: string) =>
@@ -131,10 +142,14 @@ export function AgentsPage() {
         method: "DELETE",
       }),
     onSuccess: async () => {
+      setWorkloadError(null);
       setWorkloadNotice("Workload identity revoked.");
       await queryClient.invalidateQueries({ queryKey: ["workload-identities"] });
     },
-    onError: (err) => setWorkloadNotice(err instanceof Error ? err.message : String(err)),
+    onError: (err) => {
+      setWorkloadNotice(null);
+      setWorkloadError(err instanceof Error ? err.message : String(err));
+    },
   });
   const revokedAgents = new Set(
     (revocations.data?.items ?? [])
@@ -173,6 +188,7 @@ export function AgentsPage() {
           </>
         }
       />
+      <ErrorBanner message={freezeError} />
       {freezeNotice ? <div className="tf-notice ok" role="status"><span>{freezeNotice}</span></div> : null}
       {agents.isLoading || actions.isLoading ? (
         <div className="tf-agent-grid">
@@ -295,6 +311,7 @@ export function AgentsPage() {
             </Button>
           </div>
         ) : null}
+        <ErrorBanner message={workloadError} />
         {workloadNotice ? <div className="tf-notice ok" role="status" style={{ marginTop: 10 }}><span>{workloadNotice}</span></div> : null}
         {workloadToken ? (
           <div style={{ marginTop: 10 }}>

@@ -8,7 +8,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -482,7 +482,6 @@ window.renderAt(0);
 
 const htmlPath = join(workDir, "demo.html");
 writeFileSync(htmlPath, html);
-copyFileSync(join(workDir, "verifier-valid.png"), join(workDir, "verifier-valid.png"));
 
 const port = await freePort();
 const chrome = spawn(CHROME, [

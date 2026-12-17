@@ -1,5 +1,9 @@
 # Tessera
 
+[![Tessera investor demo — a $5,000 refund is denied by policy, a $42 refund is allowed with a signed receipt, and tampering one byte fails verification](docs/assets/tessera-investor-demo.gif)](docs/assets/tessera-investor-demo.mp4)
+
+*63-second narrated demo with a professional ElevenLabs voiceover — [watch the MP4](docs/assets/tessera-investor-demo.mp4). Real local broker run with a mock Stripe upstream: policy denies the $5,000 refund, allows the $42 refund with a signed broker-observed receipt, the browser verifier and CLI verify the record offline, and one changed byte fails verification. Reproduce it with [`examples/investor-demo/run-demo.sh`](examples/investor-demo/run-demo.sh).*
+
 > Proof of action for AI agents.
 
 [thetessera.xyz](https://thetessera.xyz) · [docs](https://thetessera.xyz/docs/)

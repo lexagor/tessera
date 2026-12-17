@@ -17,7 +17,7 @@ import {
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { marked } from "marked";
+import { Marked } from "marked";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, "..", "..");
@@ -195,30 +195,60 @@ function wrapTables(html) {
   );
 }
 
-function addHeadingIds(html) {
+const HTML_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", "#x27": "'" };
+function decodeEntities(value) {
+  return value.replace(/&(amp|lt|gt|quot|#39|#x27);/g, (_, name) => HTML_ENTITIES[name]);
+}
+
+function inlineText(tokens) {
+  return (tokens ?? [])
+    .map((token) => {
+      if (token.type === "html" || token.type === "br") return "";
+      if (Array.isArray(token.tokens) && token.tokens.length) return inlineText(token.tokens);
+      return typeof token.text === "string" ? token.text : "";
+    })
+    .join("");
+}
+
+function collectHeadings(tokens, headings = []) {
+  for (const token of tokens ?? []) {
+    if (token.type === "heading" && (token.depth === 2 || token.depth === 3)) {
+      headings.push({ level: token.depth, text: inlineText(token.tokens) });
+    }
+    if (Array.isArray(token.tokens) && token.type !== "heading") {
+      collectHeadings(token.tokens, headings);
+    }
+  }
+  return headings;
+}
+
+function renderDoc(md, sourceFile) {
+  const planned = collectHeadings(new Marked().lexer(md));
   const headings = [];
   const used = new Map();
-  const output = html.replace(/<h([23])>([\s\S]*?)<\/h\1>/g, (match, level, inner) => {
-    const text = inner
-      .replace(/<[^>]+>/g, "")
-      .replace(/&amp;/g, "&")
-      .replace(/&#39;/g, "'")
-      .replace(/&quot;/g, '"')
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .trim();
-    let slug = text
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 60) || "section";
-    const seen = used.get(slug) ?? 0;
-    used.set(slug, seen + 1);
-    if (seen) slug = `${slug}-${seen}`;
-    headings.push({ level: Number(level), text, slug });
-    return `<h${level} id="${slug}">${inner}</h${level}>`;
+  let next = 0;
+  const parser = new Marked({
+    renderer: {
+      heading(html, level) {
+        if (level !== 2 && level !== 3) return `<h${level}>${html}</h${level}>`;
+        const plannedHeading = planned[next++];
+        const text = decodeEntities(plannedHeading?.text ?? "").trim();
+        let slug =
+          text
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 60) || "section";
+        const seen = used.get(slug) ?? 0;
+        used.set(slug, seen + 1);
+        if (seen) slug = `${slug}-${seen}`;
+        headings.push({ level, text, slug });
+        return `<h${level} id="${slug}">${html}</h${level}>`;
+      },
+    },
   });
-  return { html: output, headings };
+  const html = wrapTables(rewriteLinks(parser.parse(md), sourceFile));
+  return { html, headings };
 }
 
 function renderToc(headings) {
@@ -241,9 +271,7 @@ function stripHtml(html) {
 }
 for (const { file, slug, title } of sources) {
   const md = readFileSync(file, "utf8");
-  const linked = rewriteLinks(marked.parse(md), file);
-  const { html: withIds, headings } = addHeadingIds(linked);
-  const html = wrapTables(withIds);
+  const { html, headings } = renderDoc(md, file);
   writeFileSync(
     join(OUT, "docs", `${slug}.html`),
     page(title, html, slug, renderToc(headings)),

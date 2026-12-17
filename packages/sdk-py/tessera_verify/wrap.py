@@ -14,7 +14,6 @@ from .client import TesseraClient
 from .types import AuthorizeInput, EphemeralCredential, ProxyRequest, ProxyResponse, RecordInput
 
 
-
 def _js_number(value: float) -> str:
     """Format a finite float like ECMAScript Number::toString / JSON.stringify."""
     if value == 0:

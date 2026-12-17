@@ -111,6 +111,19 @@ record fails the build:
 It installs the published verifier, verifies each record offline, annotates failures on the
 diff, and writes a summary table. See [`docs/github-action.md`](docs/github-action.md).
 
+## MCP server
+
+[![Tessera MCP server on Glama](https://glama.ai/mcp/servers/lexagor/tessera/badges/score.svg)](https://glama.ai/mcp/servers/lexagor/tessera)
+
+`@tessera-verify/mcp-server` is a standalone stdio MCP server for offline verification of Tessera
+receipts. It exposes `verify_receipt`, `verify_action`, `verify_chain`, and `hash_receipt` with no
+broker, network access, or credentials required.
+
+- [Try it on Glama](https://glama.ai/mcp/servers/lexagor/tessera) — browse the server's tools,
+  check its quality score, and test it online with [MCP Inspector](https://glama.ai/mcp/inspector).
+- [Read the docs](docs/mcp-server.md) and [package README](packages/mcp-server/README.md) for
+  client configuration and Docker usage.
+
 ## Packages
 
 Registry state:

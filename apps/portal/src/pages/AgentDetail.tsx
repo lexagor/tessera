@@ -1,16 +1,23 @@
-import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 
-import { api, type ActionSummary, type AgentSummary } from "../api";
+import { api, environmentQuery, type ActionSummary, type AgentSummary } from "../api";
 import { useWorkspace } from "../App";
-import { Badge, Card, EmptyState, PageHeader, formatDate } from "@tessera/ui";
+import { Badge, Button, Card, EmptyState, Modal, PageHeader, formatDate } from "@tessera/ui";
 import { RiskBadge, Sparkline } from "../components/Charts";
 import { relativeTime, riskForTool, riskRank, type RiskLevel } from "../lib/risk";
 
 export function AgentDetailPage() {
   const { agentId = "" } = useParams();
-  const { environmentId } = useWorkspace();
+  const { environmentId, me } = useWorkspace();
+  const queryClient = useQueryClient();
+  const canManage = me.role === "owner" || me.role === "admin";
+  const [killOpen, setKillOpen] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+  const [killReason, setKillReason] = useState("");
+  const [killError, setKillError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const agents = useQuery({
     queryKey: ["agents", environmentId],
     queryFn: () => api<{ items: AgentSummary[] }>(`/v1/agents?environmentId=${encodeURIComponent(environmentId)}`),
@@ -23,6 +30,38 @@ export function AgentDetailPage() {
         `/v1/actions?limit=100&agentId=${encodeURIComponent(agentId)}&environmentId=${encodeURIComponent(environmentId)}`,
       ),
     enabled: Boolean(environmentId && agentId),
+  });
+
+  const revocations = useQuery({
+    queryKey: ["revocations", environmentId],
+    queryFn: () =>
+      api<{ items: Array<{ target: string; kind: string; reason: string | null; createdAt: string }> }>(
+        `/v1/revocations${environmentQuery(environmentId)}`,
+      ),
+    enabled: Boolean(environmentId),
+  });
+  const revocation = (revocations.data?.items ?? []).find(
+    (item) => item.kind === "agent" && item.target === agentId,
+  );
+  const killSwitch = useMutation({
+    mutationFn: () =>
+      api(`/v1/agents/${encodeURIComponent(agentId)}/revoke${environmentQuery(environmentId)}`, {
+        method: "POST",
+        body: JSON.stringify({ confirm: confirmText, reason: killReason.trim() || undefined }),
+      }),
+    onSuccess: async () => {
+      setKillError(null);
+      setKillOpen(false);
+      setConfirmText("");
+      setKillReason("");
+      setNotice(`Kill switch activated for ${agentId}. New authorizations are blocked immediately.`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["revocations"] }),
+        queryClient.invalidateQueries({ queryKey: ["agents"] }),
+        queryClient.invalidateQueries({ queryKey: ["actions"] }),
+      ]);
+    },
+    onError: (err) => setKillError(err instanceof Error ? err.message : String(err)),
   });
 
   const agent = agents.data?.items.find((item) => item.agent_id === agentId);
@@ -76,9 +115,21 @@ export function AgentDetailPage() {
           <>
             <Link className="tf-btn" to={`/actions?agentId=${encodeURIComponent(agentId)}`}>All actions</Link>
             <Link className="tf-btn ghost" to="/agents">Back to agents</Link>
+            {canManage && !revocation ? (
+              <Button variant="danger" onClick={() => setKillOpen(true)}>Kill switch</Button>
+            ) : null}
           </>
         }
       />
+      {notice ? <div className="tf-notice ok" role="status"><span>{notice}</span></div> : null}
+      {revocation ? (
+        <div className="tf-notice warn" role="status">
+          <span>
+            <strong>Kill switch active.</strong> This agent is revoked and new authorizations are denied by the broker.
+            {revocation.reason ? ` Reason: ${revocation.reason}` : ""} · {formatDate(revocation.createdAt)}
+          </span>
+        </div>
+      ) : null}
 
       <div className="tf-stat-row">
         <Card>
@@ -171,6 +222,46 @@ export function AgentDetailPage() {
           </table>
         ) : <EmptyState title="No actions yet">The agent will appear here once it acts.</EmptyState>}
       </Card>
+
+      {killOpen ? (
+        <Modal title="Activate agent kill switch" onClose={() => setKillOpen(false)}>
+          <p>
+            Revoking <strong>{agentId}</strong> immediately blocks all new authorizations and pending
+            approval releases for this agent. The revocation is recorded in the signed authority
+            ledger and audit log.
+          </p>
+          <label className="tf-field">
+            Type <code>{agentId}</code> to confirm
+            <input
+              className="tf-input"
+              value={confirmText}
+              onChange={(event) => setConfirmText(event.target.value)}
+              autoComplete="off"
+            />
+          </label>
+          <label className="tf-field" style={{ marginTop: 12 }}>
+            Reason (optional)
+            <textarea
+              className="tf-textarea"
+              style={{ minHeight: 76 }}
+              value={killReason}
+              onChange={(event) => setKillReason(event.target.value)}
+              placeholder="Compromised key, anomalous behavior, incident response…"
+            />
+          </label>
+          {killError ? <div className="tf-error" role="alert">{killError}</div> : null}
+          <div className="tf-modal-actions">
+            <Button variant="ghost" onClick={() => setKillOpen(false)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => killSwitch.mutate()}
+              disabled={killSwitch.isPending || confirmText !== agentId}
+            >
+              {killSwitch.isPending ? "Revoking…" : "Revoke agent now"}
+            </Button>
+          </div>
+        </Modal>
+      ) : null}
     </>
   );
 }

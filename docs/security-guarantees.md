@@ -155,3 +155,15 @@ token only selects which tenant's signing secret to verify against:
 > broker-held grants, Tessera observes the provider response and binds it to the exact
 > authorized arguments. For native AWS, GitHub, and OAuth bearer credentials, Tessera binds the
 > authorization and the reported outcome, but the provider — not Tessera — scopes the credential.
+
+## Policy rollout governance
+
+- **Scheduled activation:** an approved policy change can carry an `activateAt` time; it stays
+  in `scheduled` state until the automation worker applies it to the broker.
+- **One-click rollback:** `POST /v1/policies/{id}/rollback` restores the previous policy
+  snapshot captured when the last approved change was requested (owner/admin, audited).
+- **Policy fixtures:** `POST /v1/policy-fixtures` stores a fixture of sample calls and expected
+  decisions; `POST /v1/policy-fixtures/{id}/run` evaluates it with the broker simulator. The
+  `tessera policy test fixture.json` CLI command runs the same checks from CI.
+- **Shadow-mode drift:** `GET /v1/policy-drift` reports advisory violations on monitor/recommend
+  policies from observed traffic, so operators can see what enforcement would have blocked.

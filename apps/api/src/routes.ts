@@ -5,7 +5,7 @@ import {
   requestTrustedTimestamp,
   signAgentReceipt,
 } from "@tessera/agent-receipts";
-import type { ReceiptV2 } from "@tessera-verify/receipt-schema";
+import { canonicalize, type ReceiptV2 } from "@tessera-verify/receipt-schema";
 import { getCookie } from "hono/cookie";
 import { z } from "zod";
 
@@ -46,6 +46,7 @@ import { db, withOrgContext, withOrgWriteLock } from "./db.js";
 import { env, verifyBaseUrl } from "./env.js";
 import { evidenceStorage } from "./evidence-storage.js";
 import { newScimToken } from "./scim.js";
+import { deleteOrgSsoConfig, getOrgSsoView, saveOrgSsoConfig } from "./sso.js";
 import { deletionRequestEmail, inviteEmail, sendEmail } from "./email.js";
 import {
   IntegrationError,
@@ -61,6 +62,31 @@ import {
   type EvidencePackSummary,
 } from "./evidence.js";
 import { renderEvidenceReport } from "./evidence-report.js";
+import {
+  getApprovalSettings,
+  listApprovalEvents,
+  loadApprovalSettings,
+  recordApprovalNotification,
+  runApprovalEscalations,
+  saveApprovalSettings,
+} from "./approvals.js";
+import { ApprovalDecisionError, decideApprovalForUser } from "./approval-service.js";
+import { evaluateRiskStepUp } from "./risk-step-up.js";
+import { validateJwksUrl } from "./workload-federation.js";
+import {
+  diffEvidenceSummaries,
+  getEvidenceSchedule,
+  runDueEvidencePackSchedules,
+  saveEvidenceSchedule,
+  type EvidenceCadence,
+} from "./evidence-automation.js";
+import {
+  buildPolicyImpact,
+  diffPolicies,
+  validatePolicyDocument,
+  type ActionImpactRow,
+  type PolicyDocument,
+} from "./policy-impact.js";
 import type { Environment, SessionContext } from "./types.js";
 import { WEBHOOK_EVENTS, createWebhookEndpoint, emitWebhook } from "./webhooks.js";
 import { environmentCount, monthlyActionCount, planFor } from "./plans.js";
@@ -212,8 +238,9 @@ routes.get("/v1/public/verify/:token", async (c) => {
 
 async function sharedEvidencePack(token: string): Promise<Record<string, any> | null> {
   const rows = await db()`
-    SELECT ep.id, ep.status, ep.object_key, ep.summary, ep.created_at, ep.expires_at,
-           ep.share_expires_at, e.name AS environment_name, o.name AS org_name
+    SELECT ep.id, ep.org_id, ep.environment_id, ep.status, ep.object_key, ep.summary,
+           ep.created_at, ep.expires_at, ep.share_expires_at,
+           e.name AS environment_name, o.name AS org_name
       FROM evidence_packs ep
       JOIN environments e ON e.id = ep.environment_id
       JOIN orgs o ON o.id = ep.org_id
@@ -224,6 +251,59 @@ async function sharedEvidencePack(token: string): Promise<Record<string, any> | 
      LIMIT 1
   `;
   return (rows[0] as Record<string, any> | undefined) ?? null;
+}
+
+function reviewCommentView(row: Record<string, any>, includePrivate = false) {
+  return {
+    id: row.id,
+    authorKind: row.author_kind,
+    authorName: row.author_name,
+    ...(includePrivate ? { authorEmail: row.author_email } : {}),
+    body: row.body,
+    createdAt: row.created_at,
+    resolvedAt: row.resolved_at,
+  };
+}
+
+function reviewAcceptanceView(row: Record<string, any>, includePrivate = false) {
+  return {
+    id: row.id,
+    decision: row.decision,
+    reviewerName: row.reviewer_name,
+    ...(includePrivate ? { reviewerEmail: row.reviewer_email } : {}),
+    reviewerOrganization: row.reviewer_organization,
+    note: row.note,
+    summaryHash: row.summary_hash,
+    acceptanceDigest: row.acceptance_digest,
+    checklist: Array.isArray(row.checklist) ? row.checklist : [],
+    createdAt: row.created_at,
+  };
+}
+
+async function evidenceReviewRoom(packId: string, summary: EvidencePackSummary, includePrivate = false) {
+  const summaryHash = sha256(canonicalize(summary));
+  const comments = await db()`
+    SELECT id, author_kind, author_name, author_email, body, created_at, resolved_at
+      FROM evidence_pack_comments
+     WHERE pack_id = ${packId}
+     ORDER BY created_at ASC
+     LIMIT 200
+  `;
+  const acceptances = await db()`
+    SELECT id, decision, reviewer_name, reviewer_email, reviewer_organization, note,
+           summary_hash, acceptance_digest, checklist, created_at
+      FROM evidence_pack_acceptances
+     WHERE pack_id = ${packId}
+     ORDER BY created_at DESC
+     LIMIT 20
+  `;
+  const views = acceptances.map((row) => reviewAcceptanceView(row as Record<string, any>, includePrivate));
+  return {
+    summaryHash,
+    comments: comments.map((row) => reviewCommentView(row as Record<string, any>, includePrivate)),
+    acceptances: views,
+    acceptance: views[0] ?? null,
+  };
 }
 
 routes.get("/v1/public/evidence/:token", async (c) => {
@@ -248,7 +328,135 @@ routes.get("/v1/public/evidence/:token", async (c) => {
     reportUrl: `/v1/public/evidence/${encodeURIComponent(c.req.param("token"))}/report`,
     verifyUrl: verifyBaseUrl,
     securityContact: "security@thetessera.xyz",
+    reviewRoom: await evidenceReviewRoom(String(pack.id), summary, false),
   });
+});
+
+routes.post("/v1/public/evidence/:token/comments", async (c) => {
+  const pack = await sharedEvidencePack(c.req.param("token"));
+  if (!pack) return fail(c, 404, "not_found", "Reviewer link is invalid or expired");
+  const body = z
+    .object({
+      authorName: z.string().trim().min(1).max(120),
+      authorEmail: z.string().trim().max(200).optional(),
+      body: z.string().trim().min(1).max(4000),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "A name and comment are required");
+  const authorEmail = body.data.authorEmail?.trim() || null;
+  if (authorEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authorEmail)) {
+    return fail(c, 400, "invalid_request", "Reviewer email is not valid");
+  }
+  const id = uuid();
+  await db()`
+    INSERT INTO evidence_pack_comments
+      (id, pack_id, org_id, environment_id, author_kind, author_name, author_email, body)
+    VALUES
+      (${id}, ${pack.id}, ${pack.org_id}, ${pack.environment_id}, 'reviewer',
+       ${body.data.authorName}, ${authorEmail}, ${body.data.body})
+  `;
+  await audit({
+    orgId: String(pack.org_id),
+    actorType: "reviewer",
+    action: "evidence_pack.commented",
+    target: String(pack.id),
+    details: { reviewerName: body.data.authorName },
+  });
+  void emitWebhook(String(pack.org_id), "evidence_pack.commented", {
+    evidencePackId: String(pack.id),
+    authorKind: "reviewer",
+  });
+  const rows = await db()`
+    SELECT id, author_kind, author_name, author_email, body, created_at, resolved_at
+      FROM evidence_pack_comments WHERE id = ${id}
+  `;
+  return c.json(reviewCommentView(rows[0] as Record<string, any>), 201);
+});
+
+routes.post("/v1/public/evidence/:token/acceptance", async (c) => {
+  const pack = await sharedEvidencePack(c.req.param("token"));
+  if (!pack) return fail(c, 404, "not_found", "Reviewer link is invalid or expired");
+  const summary = pack.summary as EvidencePackSummary;
+  if (!summary || summary.version !== 1) {
+    return fail(c, 409, "rebuild_required", "This pack predates reviewer reports; rebuild it");
+  }
+  const body = z
+    .object({
+      decision: z.enum(["accepted", "accepted_with_gaps", "changes_requested"]),
+      reviewerName: z.string().trim().min(1).max(120),
+      reviewerEmail: z.string().trim().max(200).optional(),
+      reviewerOrganization: z.string().trim().max(160).optional(),
+      note: z.string().trim().max(2000).optional(),
+      checklist: z
+        .array(
+          z.object({
+            id: z.string().trim().min(1).max(120),
+            label: z.string().trim().min(1).max(240),
+            checked: z.boolean(),
+          }),
+        )
+        .max(40)
+        .optional(),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) {
+    return fail(c, 400, "invalid_request", "A reviewer name and decision are required");
+  }
+  const reviewerEmail = body.data.reviewerEmail?.trim() || null;
+  if (reviewerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reviewerEmail)) {
+    return fail(c, 400, "invalid_request", "Reviewer email is not valid");
+  }
+  const createdAt = new Date().toISOString();
+  const summaryHash = sha256(canonicalize(summary));
+  const acceptanceDigest = sha256(
+    canonicalize({
+      packId: String(pack.id),
+      summaryHash,
+      decision: body.data.decision,
+      reviewerName: body.data.reviewerName,
+      reviewerEmail,
+      reviewerOrganization: body.data.reviewerOrganization?.trim() || null,
+      note: body.data.note?.trim() || null,
+      checklist: (body.data.checklist ?? []).map((item) => ({
+        id: item.id,
+        label: item.label,
+        checked: item.checked,
+      })),
+      createdAt,
+    }),
+  );
+  const id = uuid();
+  await db()`
+    INSERT INTO evidence_pack_acceptances
+      (id, pack_id, org_id, environment_id, decision, reviewer_name, reviewer_email,
+       reviewer_organization, note, summary_hash, acceptance_digest, checklist, created_at)
+    VALUES
+      (${id}, ${pack.id}, ${pack.org_id}, ${pack.environment_id}, ${body.data.decision},
+       ${body.data.reviewerName}, ${reviewerEmail}, ${body.data.reviewerOrganization?.trim() || null},
+       ${body.data.note?.trim() || null}, ${summaryHash}, ${acceptanceDigest},
+       ${db().json((body.data.checklist ?? []) as never)}, ${createdAt})
+  `;
+  await audit({
+    orgId: String(pack.org_id),
+    actorType: "reviewer",
+    action: "evidence_pack.acceptance_recorded",
+    target: String(pack.id),
+    details: {
+      decision: body.data.decision,
+      reviewerName: body.data.reviewerName,
+      reviewerOrganization: body.data.reviewerOrganization?.trim() || null,
+    },
+  });
+  void emitWebhook(String(pack.org_id), "evidence_pack.acceptance_recorded", {
+    evidencePackId: String(pack.id),
+    decision: body.data.decision,
+  });
+  const rows = await db()`
+    SELECT id, decision, reviewer_name, reviewer_email, reviewer_organization, note,
+           summary_hash, acceptance_digest, checklist, created_at
+      FROM evidence_pack_acceptances WHERE id = ${id}
+  `;
+  return c.json(reviewAcceptanceView(rows[0] as Record<string, any>), 201);
 });
 
 routes.get("/v1/public/evidence/:token/download", async (c) => {
@@ -278,11 +486,15 @@ routes.get("/v1/public/evidence/:token/report", async (c) => {
   if (!summary || summary.version !== 1) {
     return fail(c, 409, "rebuild_required", "This pack predates reviewer reports; rebuild it");
   }
-  const html = renderEvidenceReport(summary, {
-    id: String(pack.id),
-    createdAt: String(pack.created_at),
-    expiresAt: pack.expires_at ? String(pack.expires_at) : null,
-  });
+  const html = renderEvidenceReport(
+    summary,
+    {
+      id: String(pack.id),
+      createdAt: String(pack.created_at),
+      expiresAt: pack.expires_at ? String(pack.expires_at) : null,
+    },
+    await evidenceReviewRoom(String(pack.id), summary, false),
+  );
   return new Response(html, {
     status: 200,
     headers: {
@@ -777,6 +989,16 @@ routes.post("/v1/environments", requireRole("owner", "admin"), async (c) => {
 routes.delete("/v1/environments/:id", requireRole("owner"), async (c) => {
   const s = session(c);
   const environment = await getEnvironment(s.org.id, c.req.param("id"));
+  if (environment) {
+    const held = await db()`
+      SELECT 1 FROM evidence_packs
+       WHERE org_id = ${s.org.id} AND environment_id = ${environment.id} AND legal_hold = true
+       LIMIT 1
+    `;
+    if (held.length) {
+      return fail(c, 409, "legal_hold", "Clear legal hold on evidence packs before deleting this environment");
+    }
+  }
   if (environment?.broker_key_id) {
     try {
       await broker.revokeBrokerKey(environment);
@@ -1008,6 +1230,53 @@ const recordSchema = z
   .passthrough();
 
 async function agentContext(c: any) {
+  const workloadToken = c.req.header("x-tessera-workload-token");
+  if (workloadToken) {
+    const workloadHash = sha256(workloadToken);
+    const rows = await db()`
+      SELECT wi.id, wi.agent_id, wi.issuer, wi.subject, wi.environment_id,
+             e.id AS env_id, e.org_id, e.name, e.slug, e.broker_tenant,
+             e.broker_key_enc, e.broker_key_id
+        FROM workload_identities wi
+        JOIN environments e ON e.id = wi.environment_id
+       WHERE (
+               wi.token_hash = ${workloadHash}
+               OR EXISTS (
+                 SELECT 1 FROM workload_identity_tokens wit
+                  WHERE wit.identity_id = wi.id
+                    AND wit.token_hash = ${workloadHash}
+                    AND wit.revoked_at IS NULL
+                    AND wit.expires_at > now()
+               )
+             )
+         AND wi.revoked_at IS NULL
+         AND (wi.expires_at IS NULL OR wi.expires_at > now())
+       LIMIT 1
+    `;
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      keyId: `workload:${row.id as string}`,
+      scopes: {},
+      delegationMode: "caller" as const,
+      delegatedUser: null,
+      workload: {
+        id: row.id as string,
+        agentId: String(row.agent_id),
+        issuer: String(row.issuer),
+        subject: String(row.subject),
+      },
+      environment: {
+        id: row.env_id as string,
+        org_id: row.org_id as string,
+        name: row.name as string,
+        slug: row.slug as string,
+        broker_tenant: row.broker_tenant as string,
+        broker_key_enc: (row.broker_key_enc as string | null) ?? null,
+        broker_key_id: (row.broker_key_id as string | null) ?? null,
+      } as Environment & { broker_key_enc: string | null; broker_key_id: string | null },
+    };
+  }
   const raw =
     c.req.header("x-api-key") ||
     c.req.header("authorization")?.replace(/^Bearer\s+/i, "") ||
@@ -1056,9 +1325,23 @@ function agentAuthError(c: unknown) {
   return fail(c, 401, "unauthorized", "Invalid or missing agent API key");
 }
 
+async function environmentFrozen(environmentId: string): Promise<boolean> {
+  const rows = await db()`
+    SELECT 1 FROM environment_freezes
+     WHERE environment_id = ${environmentId} AND thawed_at IS NULL
+     LIMIT 1
+  `;
+  return rows.length > 0;
+}
+
+function frozenError(c: any) {
+  return fail(c, 423, "environment_frozen", "Environment is frozen by an incident-response control");
+}
+
 routes.post("/v1/authorize", async (c) => {
   const auth = await agentContext(c);
   if (!auth) return agentAuthError(c);
+  if (await environmentFrozen(auth.environment.id)) return frozenError(c);
   const parsed = authorizeSchema.safeParse(await requestBody(c));
   if (!parsed.success) return fail(c, 400, "invalid_request", "Invalid authorize payload");
   const organization = await db()`SELECT plan FROM orgs WHERE id = ${auth.environment.org_id}`;
@@ -1071,7 +1354,17 @@ routes.post("/v1/authorize", async (c) => {
       `The ${plan.name} plan includes ${plan.actionsPerMonth.toLocaleString()} actions per month. Upgrade to continue.`,
     );
   }
+  const workload = (auth as { workload?: { agentId: string; issuer: string; subject: string } }).workload;
+  if (workload) {
+    if (parsed.data.agentId !== workload.agentId) {
+      return fail(c, 403, "forbidden", "Workload identity is bound to a different agent");
+    }
+  }
   let authorizeBody: Record<string, unknown> = { ...parsed.data };
+  if (workload) {
+    authorizeBody = { ...authorizeBody, userId: workload.subject };
+    delete authorizeBody.principal;
+  }
   try {
     if (auth.delegationMode === "owner") {
       if (parsed.data.authorityToken) {
@@ -1126,21 +1419,52 @@ routes.post("/v1/authorize", async (c) => {
       error instanceof Error ? error.message : "Invalid authority token",
     );
   }
+  // Server-side risk step-up: never trust a caller-supplied stepUp field.
+  delete authorizeBody.stepUp;
+  try {
+    const approvalSettings = await loadApprovalSettings(
+      auth.environment.org_id,
+      auth.environment.id,
+    );
+    if (approvalSettings.riskStepUpEnabled) {
+      const stepUp = await evaluateRiskStepUp({
+        orgId: auth.environment.org_id,
+        environmentId: auth.environment.id,
+        agentId: parsed.data.agentId,
+        tool: parsed.data.tool,
+        args: parsed.data.args,
+        riskClass: parsed.data.riskClass,
+        settings: approvalSettings,
+      });
+      if (stepUp) {
+        authorizeBody = {
+          ...authorizeBody,
+          stepUp: { reason: stepUp.reason, ttlSeconds: stepUp.ttlSeconds },
+        };
+      }
+    }
+  } catch {
+    // Fail closed: if risk step-up settings/evaluation cannot be read, do not issue a grant.
+    return fail(
+      c,
+      503,
+      "risk_step_up_unavailable",
+      "Risk evaluation is unavailable; the action was not authorized",
+    );
+  }
   const idempotencyKey = c.req.header("idempotency-key");
   try {
     const response = await broker.authorize(auth.environment, authorizeBody, idempotencyKey);
     // A held action has no receipt yet: notify the humans instead of logging an action.
     const approval = response.approval as Record<string, unknown> | undefined;
     if (response.decision === "pending" && approval) {
-      void emitWebhook(auth.environment.org_id, "action.approval_requested", {
-        actionId: String(approval.actionId ?? ""),
-        environmentId: auth.environment.id,
-        agentId: parsed.data.agentId,
-        tool: parsed.data.tool,
-        resource: String(approval.resource ?? ""),
-        argsHash: String(approval.argsHash ?? ""),
-        reason: String(approval.reason ?? ""),
-        expiresAt: String(approval.expiresAt ?? ""),
+      await recordApprovalNotification({
+        orgId: auth.environment.org_id,
+        environment: auth.environment,
+        hold: { ...approval, agentId: parsed.data.agentId, tool: parsed.data.tool },
+        level: "requested",
+      }).catch((error) => {
+        console.error("approval notification failed", error);
       });
       return c.json(response, 202);
     }
@@ -1157,8 +1481,13 @@ routes.post("/v1/authorize", async (c) => {
 routes.post("/v1/record", async (c) => {
   const auth = await agentContext(c);
   if (!auth) return agentAuthError(c);
+  if (await environmentFrozen(auth.environment.id)) return frozenError(c);
   const parsed = recordSchema.safeParse(await requestBody(c));
   if (!parsed.success) return fail(c, 400, "invalid_request", "Invalid record payload");
+  const workload = (auth as { workload?: { agentId: string } }).workload;
+  if (workload && parsed.data.agentId !== workload.agentId) {
+    return fail(c, 403, "forbidden", "Workload identity is bound to a different agent");
+  }
   const idempotencyKey = c.req.header("idempotency-key");
   try {
     const response = await broker.record(auth.environment, parsed.data, idempotencyKey);
@@ -1175,10 +1504,38 @@ routes.post("/v1/record", async (c) => {
 routes.post("/v1/proxy", async (c) => {
   const auth = await agentContext(c);
   if (!auth) return agentAuthError(c);
+  if (await environmentFrozen(auth.environment.id)) return frozenError(c);
+  const workload = (auth as { workload?: { agentId: string } }).workload;
+  const rawProxyBody = await requestBody(c);
+  const proxyBody =
+    rawProxyBody && typeof rawProxyBody === "object" && !Array.isArray(rawProxyBody)
+      ? { ...(rawProxyBody as Record<string, unknown>) }
+      : rawProxyBody;
+  if (workload) {
+    if (!proxyBody || typeof proxyBody !== "object" || Array.isArray(proxyBody)) {
+      return fail(c, 400, "invalid_request", "Invalid proxy request");
+    }
+    const grantId = (proxyBody as Record<string, unknown>).grantId;
+    if (typeof grantId !== "string" || !grantId) {
+      return fail(c, 400, "invalid_request", "grantId is required");
+    }
+    // Workload tokens are bound to one agent; ensure the grant belongs to that agent.
+    const grantRows = await db()`
+      SELECT agent_id FROM actions
+       WHERE org_id = ${auth.environment.org_id}
+         AND environment_id = ${auth.environment.id}
+         AND payload->'authorization'->'credential'->>'issuanceId' = ${grantId}
+       LIMIT 1
+    `;
+    if (!grantRows[0] || String(grantRows[0].agent_id) !== workload.agentId) {
+      return fail(c, 403, "forbidden", "Workload identity is bound to a different agent");
+    }
+    (proxyBody as Record<string, unknown>).agentId = workload.agentId;
+  }
   try {
     const response = (await broker.proxy(
       auth.environment,
-      await requestBody(c),
+      proxyBody,
       c.req.header("idempotency-key"),
     )) as {
       outcomeRecorded?: boolean;
@@ -1396,6 +1753,274 @@ routes.get("/v1/agents", async (c) => {
   return c.json({ items: rows });
 });
 
+routes.get("/v1/workload-identities", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return c.json({ items: [] });
+  const rows = await db()`
+    SELECT id, environment_id, agent_id, name, issuer, subject, kind, jwks_url, audience,
+           token_ttl_seconds, created_at, expires_at, revoked_at
+      FROM workload_identities
+     WHERE org_id = ${s.org.id} AND environment_id = ${environment.id}
+     ORDER BY created_at DESC LIMIT 100
+  `;
+  return c.json({
+    items: rows.map((row) => ({
+      id: row.id,
+      environmentId: row.environment_id,
+      agentId: row.agent_id,
+      name: row.name,
+      issuer: row.issuer,
+      subject: row.subject,
+      kind: row.kind ?? "token",
+      jwksUrl: row.jwks_url ?? null,
+      audience: row.audience ?? null,
+      tokenTtlSeconds: row.token_ttl_seconds ?? null,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      revokedAt: row.revoked_at,
+    })),
+  });
+});
+
+routes.post("/v1/workload-identities", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const body = z
+    .object({
+      name: z.string().trim().min(1).max(120),
+      agentId: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9._:@-]+$/),
+      issuer: z.string().trim().min(1).max(256),
+      subject: z.string().trim().min(1).max(256),
+      kind: z.enum(["token", "spiffe", "kubernetes", "aws", "gcp", "azure"]).optional(),
+      jwksUrl: z.string().url().max(2048).optional(),
+      audience: z.string().trim().min(1).max(256).optional(),
+      tokenTtlSeconds: z.number().int().min(60).max(86_400).optional(),
+      expiresInDays: z.number().int().min(1).max(365).optional(),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "Invalid workload identity request");
+  if (body.data.jwksUrl) {
+    try {
+      validateJwksUrl(body.data.jwksUrl);
+    } catch (error) {
+      return fail(
+        c,
+        400,
+        "invalid_request",
+        error instanceof Error ? error.message : "Invalid JWKS URL",
+      );
+    }
+  }
+  const token = `wt_${randomToken(32)}`;
+  const id = uuid();
+  const expiresAt = body.data.expiresInDays
+    ? new Date(Date.now() + body.data.expiresInDays * 86_400_000).toISOString()
+    : null;
+  await db()`
+    INSERT INTO workload_identities
+      (id, org_id, environment_id, agent_id, name, issuer, subject, kind, jwks_url,
+       audience, token_ttl_seconds, token_hash, created_by, expires_at)
+    VALUES
+      (${id}, ${s.org.id}, ${environment.id}, ${body.data.agentId}, ${body.data.name},
+       ${body.data.issuer}, ${body.data.subject}, ${body.data.kind ?? "token"},
+       ${body.data.jwksUrl ?? null}, ${body.data.audience ?? null},
+       ${body.data.tokenTtlSeconds ?? null}, ${sha256(token)}, ${s.user.id}, ${expiresAt})
+  `;
+  await audit({
+    orgId: s.org.id,
+    actorUserId: s.user.id,
+    action: "workload_identity.created",
+    target: id,
+    details: {
+      environmentId: environment.id,
+      agentId: body.data.agentId,
+      issuer: body.data.issuer,
+      subject: body.data.subject,
+    },
+  });
+  void emitWebhook(s.org.id, "workload_identity.created", {
+    workloadIdentityId: id,
+    environmentId: environment.id,
+    agentId: body.data.agentId,
+  });
+  return c.json(
+    {
+      id,
+      name: body.data.name,
+      agentId: body.data.agentId,
+      issuer: body.data.issuer,
+      subject: body.data.subject,
+      kind: body.data.kind ?? "token",
+      jwksUrl: body.data.jwksUrl ?? null,
+      audience: body.data.audience ?? null,
+      tokenTtlSeconds: body.data.tokenTtlSeconds ?? null,
+      token,
+      expiresAt,
+      notice: "Store this workload token now. It is shown once and sent as x-tessera-workload-token.",
+    },
+    201,
+  );
+});
+
+routes.delete("/v1/workload-identities/:id", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const result = await db()`
+    UPDATE workload_identities
+       SET revoked_at = now()
+     WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id} AND revoked_at IS NULL
+     RETURNING id, environment_id, agent_id
+  `;
+  if (!result[0]) return fail(c, 404, "not_found", "Workload identity not found");
+  await db()`
+    UPDATE workload_identity_tokens SET revoked_at = now()
+     WHERE identity_id = ${c.req.param("id")} AND revoked_at IS NULL
+  `;
+  await audit({
+    orgId: s.org.id,
+    actorUserId: s.user.id,
+    action: "workload_identity.revoked",
+    target: c.req.param("id"),
+    details: { environmentId: result[0].environment_id, agentId: result[0].agent_id },
+  });
+  void emitWebhook(s.org.id, "workload_identity.revoked", {
+    workloadIdentityId: c.req.param("id"),
+    environmentId: result[0].environment_id,
+    agentId: result[0].agent_id,
+  });
+  return c.json({ revoked: true });
+});
+
+routes.get("/v1/tools", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return c.json({ count: 0, items: [] });
+  try {
+    return c.json(await broker.listToolPins(environment));
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+    }
+    throw error;
+  }
+});
+
+routes.put("/v1/tools/:tool", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const body = z.object({ definition: z.record(z.string(), z.unknown()) }).safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "definition must be a JSON object");
+  const tool = decodeURIComponent(c.req.param("tool"));
+  try {
+    const result = await broker.putToolPin(environment, tool, body.data.definition);
+    await audit({
+      orgId: s.org.id,
+      actorUserId: s.user.id,
+      action: "tool.pinned",
+      target: tool,
+      details: { environmentId: environment.id, definitionHash: (result.pin as Record<string, unknown> | undefined)?.definitionHash ?? null },
+    });
+    void emitWebhook(s.org.id, "tool.pinned", { tool, environmentId: environment.id });
+    return c.json(result);
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+    }
+    throw error;
+  }
+});
+
+routes.delete("/v1/tools/:tool", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const tool = decodeURIComponent(c.req.param("tool"));
+  try {
+    const result = await broker.deleteToolPin(environment, tool);
+    await audit({
+      orgId: s.org.id,
+      actorUserId: s.user.id,
+      action: "tool.unpinned",
+      target: tool,
+      details: { environmentId: environment.id },
+    });
+    void emitWebhook(s.org.id, "tool.unpinned", { tool, environmentId: environment.id });
+    return c.json(result);
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+    }
+    throw error;
+  }
+});
+
+routes.get("/v1/revocations", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return c.json({ items: [] });
+  try {
+    return c.json(await broker.listRevocations(environment));
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(
+        error.body ?? { error: { code: "broker_error", message: error.message } },
+        error.status as 400,
+      );
+    }
+    throw error;
+  }
+});
+
+routes.post("/v1/agents/:agentId/revoke", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const agentId = decodeURIComponent(c.req.param("agentId"));
+  const body = z
+    .object({
+      confirm: z.string(),
+      reason: z.string().trim().max(500).optional(),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "Confirmation and reason are required");
+  if (body.data.confirm !== agentId) {
+    return fail(c, 400, "invalid_request", "Type the exact agent id to confirm the kill switch");
+  }
+  try {
+    const result = await broker.revokeAgent(
+      environment,
+      agentId,
+      body.data.reason || "agent kill switch activated",
+    );
+    await audit({
+      orgId: s.org.id,
+      actorUserId: s.user.id,
+      action: "agent.revoked",
+      target: agentId,
+      details: {
+        environmentId: environment.id,
+        reason: body.data.reason || "agent kill switch activated",
+      },
+    });
+    void emitWebhook(s.org.id, "agent.revoked", {
+      agentId,
+      environmentId: environment.id,
+      reason: body.data.reason || "agent kill switch activated",
+    });
+    return c.json(result);
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(
+        error.body ?? { error: { code: "broker_error", message: error.message } },
+        error.status as 400,
+      );
+    }
+    throw error;
+  }
+});
+
 routes.get("/v1/integrity", async (c) => {
   const s = session(c);
   const environment = await currentEnvironment(c, s);
@@ -1579,6 +2204,339 @@ routes.post("/v1/integrations/:id/rotate", requireRole("owner", "admin"), async 
   }
 });
 
+// ── Tool metadata, environment freeze, SCIM groups, audit exports, drills ──
+
+routes.get("/v1/tool-metadata", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return c.json({ items: [] });
+  const rows = await db()`
+    SELECT tool, risk_level, policy_id, redaction_fields, notes, updated_at
+      FROM tool_registry_metadata
+     WHERE org_id = ${s.org.id} AND environment_id = ${environment.id}
+     ORDER BY tool
+  `;
+  return c.json({
+    items: rows.map((row) => ({
+      tool: row.tool,
+      riskLevel: row.risk_level,
+      policyId: row.policy_id,
+      redactionFields: row.redaction_fields,
+      notes: row.notes,
+      updatedAt: row.updated_at,
+    })),
+  });
+});
+
+routes.put("/v1/tool-metadata/:tool", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const body = z
+    .object({
+      riskLevel: z.enum(["low", "medium", "high", "critical"]).default("medium"),
+      policyId: z.string().trim().max(128).optional(),
+      redactionFields: z.array(z.string().trim().min(1).max(120)).max(50).default([]),
+      notes: z.string().trim().max(1000).optional(),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "Invalid tool metadata");
+  const tool = decodeURIComponent(c.req.param("tool"));
+  const rows = await db()`
+    INSERT INTO tool_registry_metadata
+      (org_id, environment_id, tool, risk_level, policy_id, redaction_fields, notes, updated_by, updated_at)
+    VALUES
+      (${s.org.id}, ${environment.id}, ${tool}, ${body.data.riskLevel}, ${body.data.policyId || null},
+       ${db().array(body.data.redactionFields)}, ${body.data.notes || null}, ${s.user.id}, now())
+    ON CONFLICT (environment_id, tool) DO UPDATE SET
+      risk_level = EXCLUDED.risk_level,
+      policy_id = EXCLUDED.policy_id,
+      redaction_fields = EXCLUDED.redaction_fields,
+      notes = EXCLUDED.notes,
+      updated_by = EXCLUDED.updated_by,
+      updated_at = now()
+    RETURNING tool, risk_level, policy_id, redaction_fields, notes, updated_at
+  `;
+  await audit({ orgId: s.org.id, actorUserId: s.user.id, action: "tool.metadata_updated", target: tool, details: { environmentId: environment.id, riskLevel: body.data.riskLevel } });
+  const row = rows[0]!;
+  return c.json({
+    tool: row.tool,
+    riskLevel: row.risk_level,
+    policyId: row.policy_id,
+    redactionFields: row.redaction_fields,
+    notes: row.notes,
+    updatedAt: row.updated_at,
+  });
+});
+
+routes.get("/v1/environments/:id/freeze", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await getEnvironment(s.org.id, c.req.param("id"));
+  if (!environment) return fail(c, 404, "not_found", "Environment not found");
+  const rows = await db()`
+    SELECT reason, created_at, thawed_at FROM environment_freezes
+     WHERE org_id = ${s.org.id} AND environment_id = ${environment.id}
+     LIMIT 1
+  `;
+  const row = rows[0] as Record<string, any> | undefined;
+  return c.json({
+    frozen: Boolean(row && !row.thawed_at),
+    reason: row?.reason ?? null,
+    frozenAt: row?.created_at ?? null,
+    thawedAt: row?.thawed_at ?? null,
+  });
+});
+
+routes.post("/v1/environments/:id/freeze", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await getEnvironment(s.org.id, c.req.param("id"));
+  if (!environment) return fail(c, 404, "not_found", "Environment not found");
+  const body = z.object({ reason: z.string().trim().max(500).optional() }).safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "Invalid freeze request");
+  await db()`
+    INSERT INTO environment_freezes (org_id, environment_id, frozen_by, reason, created_at, thawed_at, thawed_by)
+    VALUES (${s.org.id}, ${environment.id}, ${s.user.id}, ${body.data.reason || "incident response"}, now(), NULL, NULL)
+    ON CONFLICT (org_id, environment_id) DO UPDATE SET
+      frozen_by = EXCLUDED.frozen_by, reason = EXCLUDED.reason, created_at = now(),
+      thawed_at = NULL, thawed_by = NULL
+  `;
+  await audit({ orgId: s.org.id, actorUserId: s.user.id, action: "environment.frozen", target: environment.id, details: { reason: body.data.reason || "incident response" } });
+  void emitWebhook(s.org.id, "environment.frozen", { environmentId: environment.id, reason: body.data.reason || "incident response" });
+  return c.json({ frozen: true, environmentId: environment.id });
+});
+
+routes.post("/v1/environments/:id/thaw", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await getEnvironment(s.org.id, c.req.param("id"));
+  if (!environment) return fail(c, 404, "not_found", "Environment not found");
+  await db()`
+    UPDATE environment_freezes SET thawed_at = now(), thawed_by = ${s.user.id}
+     WHERE org_id = ${s.org.id} AND environment_id = ${environment.id} AND thawed_at IS NULL
+  `;
+  await audit({ orgId: s.org.id, actorUserId: s.user.id, action: "environment.thawed", target: environment.id, details: {} });
+  void emitWebhook(s.org.id, "environment.thawed", { environmentId: environment.id });
+  return c.json({ frozen: false, environmentId: environment.id });
+});
+
+routes.get("/v1/scim-groups", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const rows = await db()`
+    SELECT id, display_name, role, members, updated_at
+      FROM scim_groups WHERE org_id = ${s.org.id} ORDER BY display_name
+  `;
+  return c.json({
+    items: rows.map((row) => ({
+      id: row.id,
+      displayName: row.display_name,
+      role: row.role,
+      memberCount: Array.isArray(row.members) ? row.members.length : 0,
+      updatedAt: row.updated_at,
+    })),
+  });
+});
+
+routes.patch("/v1/scim-groups/:id", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const body = z.object({ role: z.enum(["admin", "member", "viewer"]) }).safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "role must be admin, member, or viewer");
+  const rows = await db()`
+    UPDATE scim_groups SET role = ${body.data.role}, updated_at = now()
+     WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id}
+     RETURNING id, display_name, role, members
+  `;
+  if (!rows[0]) return fail(c, 404, "not_found", "SCIM group not found");
+  const memberIds = Array.isArray(rows[0].members)
+    ? (rows[0].members as unknown[]).filter((value): value is string => typeof value === "string")
+    : [];
+  let updatedMembers = 0;
+  for (const memberId of memberIds) {
+    const updated = await db()`
+      UPDATE memberships SET role = ${body.data.role}
+       WHERE org_id = ${s.org.id} AND user_id = ${memberId} AND role <> 'owner'
+       RETURNING user_id
+    `;
+    updatedMembers += updated.length;
+  }
+  await audit({
+    orgId: s.org.id,
+    actorUserId: s.user.id,
+    action: "scim.group_role_updated",
+    target: String(rows[0].id),
+    details: { role: body.data.role, updatedMembers },
+  });
+  return c.json({
+    id: rows[0].id,
+    displayName: rows[0].display_name,
+    role: rows[0].role,
+    updatedMembers,
+  });
+});
+
+routes.get("/v1/sso", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  return c.json(await getOrgSsoView(s.org.id));
+});
+
+routes.put("/v1/sso", requireRole("owner"), async (c) => {
+  const s = session(c);
+  const body = z
+    .object({
+      enabled: z.boolean().optional(),
+      issuer: z.string().trim().min(1).max(2048),
+      clientId: z.string().trim().min(1).max(256),
+      clientSecret: z.string().trim().min(1).max(2048).optional(),
+      redirectUri: z.string().trim().min(1).max(2048),
+      allowedDomains: z.array(z.string().trim().min(1).max(255)).max(100).optional(),
+      allowedEmails: z.array(z.string().trim().email().max(254)).max(100).optional(),
+      scopes: z.string().trim().max(256).optional(),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", body.error.issues[0]?.message ?? "Invalid SSO configuration");
+  try {
+    const saved = await saveOrgSsoConfig(s.org.id, s.user.id, body.data);
+    await audit({
+      orgId: s.org.id,
+      actorUserId: s.user.id,
+      action: "sso.configured",
+      target: s.org.id,
+      details: { issuer: saved.issuer, clientId: saved.clientId, enabled: saved.enabled },
+    });
+    return c.json(saved);
+  } catch (error) {
+    return fail(c, 400, "invalid_request", error instanceof Error ? error.message : "Invalid SSO configuration");
+  }
+});
+
+routes.delete("/v1/sso", requireRole("owner"), async (c) => {
+  const s = session(c);
+  const deleted = await deleteOrgSsoConfig(s.org.id);
+  if (!deleted) return fail(c, 404, "not_found", "No SSO configuration is stored");
+  await audit({
+    orgId: s.org.id,
+    actorUserId: s.user.id,
+    action: "sso.removed",
+    target: s.org.id,
+    details: {},
+  });
+  return c.json({ deleted: true });
+});
+
+routes.get("/v1/audit-exports", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const { listAuditExportTargets } = await import("./audit-export.js");
+  return c.json({ items: await listAuditExportTargets(s.org.id) });
+});
+
+routes.post("/v1/audit-exports", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const body = z
+    .object({
+      name: z.string().trim().min(1).max(120),
+      kind: z.enum(["otlp_http", "syslog_udp", "webhook"]),
+      endpoint: z.string().trim().min(1).max(2048),
+      enabled: z.boolean().optional(),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "Invalid audit export target");
+  try {
+    const { createAuditExportTarget } = await import("./audit-export.js");
+    const target = await createAuditExportTarget(s.org.id, s.user.id, body.data);
+    await audit({ orgId: s.org.id, actorUserId: s.user.id, action: "audit.export_created", target: target.id, details: { kind: target.kind } });
+    return c.json(target, 201);
+  } catch (error) {
+    return fail(c, 400, "invalid_request", error instanceof Error ? error.message : "Invalid endpoint");
+  }
+});
+
+routes.get("/v1/audit-exports/deliveries", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const { listAuditExportDeliveries } = await import("./audit-export.js");
+  return c.json(await listAuditExportDeliveries(s.org.id));
+});
+
+routes.post("/v1/audit-exports/deliveries/retry", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const { retryAuditExportDeliveries, processAuditExportDeliveries } = await import("./audit-export.js");
+  const reset = await retryAuditExportDeliveries(s.org.id);
+  const result = await processAuditExportDeliveries({ orgId: s.org.id });
+  await audit({ orgId: s.org.id, actorUserId: s.user.id, action: "audit.export_retried", target: s.org.id, details: { reset, ...result } });
+  return c.json({ reset, ...result });
+});
+
+routes.delete("/v1/audit-exports/:id", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const { deleteAuditExportTarget } = await import("./audit-export.js");
+  const deleted = await deleteAuditExportTarget(s.org.id, c.req.param("id"));
+  if (!deleted) return fail(c, 404, "not_found", "Audit export target not found");
+  await audit({ orgId: s.org.id, actorUserId: s.user.id, action: "audit.export_deleted", target: c.req.param("id"), details: {} });
+  return c.json({ deleted: true });
+});
+
+routes.get("/v1/revocation-drills", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return c.json({ items: [] });
+  const rows = await db()`
+    SELECT id, target, status, report, report_digest, created_at
+      FROM revocation_drills
+     WHERE org_id = ${s.org.id} AND environment_id = ${environment.id}
+     ORDER BY created_at DESC LIMIT 20
+  `;
+  return c.json({
+    items: rows.map((row) => ({
+      id: row.id,
+      target: row.target,
+      status: row.status,
+      report: row.report,
+      reportDigest: row.report_digest,
+      createdAt: row.created_at,
+    })),
+  });
+});
+
+routes.post("/v1/revocation-drills", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const id = uuid();
+  const target = `drill-${id.slice(0, 8)}`;
+  const startedAt = Date.now();
+  try {
+    const outcome = (await broker.revokeAgent(environment, target, "scheduled revocation drill")) as Record<string, any>;
+    const listed = await broker.listRevocations(environment);
+    const items = Array.isArray(listed.items) ? listed.items : [];
+    const checks = [
+      { name: "broker-revocation-recorded", ok: Boolean(outcome.event?.id) },
+      { name: "revocation-listed", ok: items.some((item: any) => item.target === target && item.kind === "agent") },
+      { name: "signed-ledger-event", ok: Boolean(outcome.event) },
+    ];
+    const report = {
+      drillId: id,
+      environmentId: environment.id,
+      target,
+      startedAt: new Date(startedAt).toISOString(),
+      durationMs: Date.now() - startedAt,
+      checks,
+      ledgerEvent: outcome.event ?? null,
+      valid: checks.every((check) => check.ok),
+    };
+    const reportDigest = sha256(canonicalize(report));
+    const status = report.valid ? "passed" : "failed";
+    await db()`
+      INSERT INTO revocation_drills (id, org_id, environment_id, target, status, report, report_digest, created_by)
+      VALUES (${id}, ${s.org.id}, ${environment.id}, ${target}, ${status},
+              ${db().json(report as never)}, ${reportDigest}, ${s.user.id})
+    `;
+    await audit({ orgId: s.org.id, actorUserId: s.user.id, action: "revocation.drill_completed", target: id, details: { environmentId: environment.id, status, reportDigest } });
+    return c.json({ id, target, status, report, reportDigest, createdAt: new Date().toISOString() }, 201);
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+    }
+    throw error;
+  }
+});
+
 // ── Policies ───────────────────────────────────────────────────────────────
 
 routes.get("/v1/policies", async (c) => {
@@ -1628,6 +2586,17 @@ routes.put("/v1/policies/:id", requireRole("owner", "admin"), async (c) => {
   const environment = await currentEnvironment(c, s);
   if (!environment) return fail(c, 404, "not_found", "Create an environment first");
   try {
+    try {
+      await broker.getPolicy(environment, c.req.param("id"));
+      return fail(
+        c,
+        409,
+        "approval_required",
+        "Existing policies must be updated through the change-approval workflow (POST /v1/policy-changes)",
+      );
+    } catch (error) {
+      if (!(error instanceof broker.BrokerError && error.status === 404)) throw error;
+    }
     const result = await broker.putPolicy(environment, c.req.param("id"), await requestBody(c));
     await audit({
       orgId: s.org.id,
@@ -1669,6 +2638,479 @@ routes.delete("/v1/policies/:id", requireRole("owner", "admin"), async (c) => {
     }
     throw error;
   }
+});
+
+// ── Policy simulation, impact preview, and change approval ─────────────────
+
+routes.post("/v1/policies/simulate", async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const body = await requestBody(c);
+  const policy = validatePolicyDocument((body as { policy?: unknown })?.policy);
+  const calls = (body as { calls?: unknown })?.calls;
+  if (!policy || !Array.isArray(calls) || calls.length === 0) {
+    return fail(c, 400, "invalid_request", "A policy document and at least one sample call are required");
+  }
+  if (
+    calls.some(
+      (call) =>
+        !call ||
+        typeof call !== "object" ||
+        typeof (call as { tool?: unknown }).tool !== "string" ||
+        !(call as { tool: string }).tool.trim(),
+    )
+  ) {
+    return fail(c, 400, "invalid_request", "Each sample call needs a tool name");
+  }
+  try {
+    return c.json(await broker.simulatePolicy(environment, policy, calls as Array<{ tool: string; args?: unknown; agentId?: string; userId?: string }>));
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+    }
+    throw error;
+  }
+});
+
+routes.post("/v1/policies/impact", async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const body = await requestBody(c);
+  const proposed = validatePolicyDocument((body as { policy?: unknown })?.policy);
+  if (!proposed) return fail(c, 400, "invalid_request", "Invalid policy document");
+  let current: PolicyDocument | null = null;
+  try {
+    const result = (await broker.getPolicy(environment, proposed.id)) as { policy?: PolicyDocument };
+    current = result.policy ? validatePolicyDocument(result.policy) : null;
+  } catch (error) {
+    if (!(error instanceof broker.BrokerError && error.status === 404)) {
+      if (error instanceof broker.BrokerError) {
+        return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+      }
+      throw error;
+    }
+  }
+  const rows = await db()`
+    SELECT action_id, agent_id, tool, decision, outcome_status, policy_id, policy_version, created_at
+      FROM actions
+     WHERE org_id = ${s.org.id} AND environment_id = ${environment.id}
+     ORDER BY created_at DESC
+     LIMIT 500
+  `;
+  const actions: ActionImpactRow[] = rows.map((row) => ({
+    actionId: String(row.action_id),
+    agentId: String(row.agent_id),
+    tool: String(row.tool),
+    decision: String(row.decision),
+    outcomeStatus: row.outcome_status ? String(row.outcome_status) : null,
+    policyId: row.policy_id ? String(row.policy_id) : null,
+    policyVersion: row.policy_version === null || row.policy_version === undefined ? null : Number(row.policy_version),
+    createdAt: new Date(row.created_at as string).toISOString(),
+  }));
+  const impact = buildPolicyImpact(proposed, current, actions);
+  return c.json({
+    current,
+    diff: diffPolicies(current, proposed),
+    impact,
+  });
+});
+
+type PolicyChangeRow = Record<string, any>;
+
+function policyChangeView(row: PolicyChangeRow) {
+  return {
+    id: row.id,
+    environmentId: row.environment_id,
+    policyId: row.policy_id,
+    policyVersion: row.policy_version,
+    proposedPolicy: row.proposed_policy,
+    summary: row.summary,
+    note: row.note,
+    status: row.status,
+    requestedBy: row.requested_by
+      ? { id: row.requested_by, email: row.requested_by_email, name: row.requested_by_name }
+      : null,
+    decidedBy: row.decided_by
+      ? { id: row.decided_by, email: row.decided_by_email, name: row.decided_by_name }
+      : null,
+    decisionNote: row.decision_note,
+    activateAt: row.activate_at,
+    previousPolicy: row.previous_policy ?? null,
+    createdAt: row.created_at,
+    decidedAt: row.decided_at,
+  };
+}
+
+async function loadPolicyChange(
+  orgId: string,
+  id: string,
+  environmentId: string,
+): Promise<PolicyChangeRow | null> {
+  if (!UUID_RE.test(id)) return null;
+  const rows = await db()`
+    SELECT pcr.*, u.email AS requested_by_email, u.name AS requested_by_name,
+           d.email AS decided_by_email, d.name AS decided_by_name
+      FROM policy_change_requests pcr
+      LEFT JOIN users u ON u.id = pcr.requested_by
+      LEFT JOIN users d ON d.id = pcr.decided_by
+     WHERE pcr.id = ${id} AND pcr.org_id = ${orgId} AND pcr.environment_id = ${environmentId}
+     LIMIT 1
+  `;
+  return (rows[0] as PolicyChangeRow | undefined) ?? null;
+}
+
+routes.get("/v1/policy-changes", async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return c.json({ items: [] });
+  const requestedStatus = c.req.query("status");
+  const status =
+    requestedStatus && ["pending", "scheduled", "approved", "rejected", "cancelled"].includes(requestedStatus)
+      ? requestedStatus
+      : null;
+  const rows = await db()`
+    SELECT pcr.*, u.email AS requested_by_email, u.name AS requested_by_name,
+           d.email AS decided_by_email, d.name AS decided_by_name
+      FROM policy_change_requests pcr
+      LEFT JOIN users u ON u.id = pcr.requested_by
+      LEFT JOIN users d ON d.id = pcr.decided_by
+     WHERE pcr.org_id = ${s.org.id}
+       AND pcr.environment_id = ${environment.id}
+       AND (${status}::text IS NULL OR pcr.status = ${status})
+     ORDER BY pcr.created_at DESC
+     LIMIT 50
+  `;
+  return c.json({ items: rows.map((row) => policyChangeView(row as PolicyChangeRow)) });
+});
+
+routes.post("/v1/policy-changes", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const body = z
+    .object({
+      policy: z.unknown(),
+      note: z.string().max(1000).optional(),
+      activateAt: z.string().datetime().optional(),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "Invalid policy change request");
+  const proposed = validatePolicyDocument(body.data.policy);
+  if (!proposed) return fail(c, 400, "invalid_request", "Invalid policy document");
+  let current: PolicyDocument | null = null;
+  try {
+    const result = (await broker.getPolicy(environment, proposed.id)) as { policy?: PolicyDocument };
+    current = result.policy ? validatePolicyDocument(result.policy) : null;
+  } catch (error) {
+    if (!(error instanceof broker.BrokerError && error.status === 404)) {
+      if (error instanceof broker.BrokerError) {
+        return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+      }
+      throw error;
+    }
+  }
+  const rows = await db()`
+    SELECT action_id, agent_id, tool, decision, outcome_status, policy_id, policy_version, created_at
+      FROM actions
+     WHERE org_id = ${s.org.id} AND environment_id = ${environment.id}
+     ORDER BY created_at DESC
+     LIMIT 500
+  `;
+  const actions: ActionImpactRow[] = rows.map((row) => ({
+    actionId: String(row.action_id),
+    agentId: String(row.agent_id),
+    tool: String(row.tool),
+    decision: String(row.decision),
+    outcomeStatus: row.outcome_status ? String(row.outcome_status) : null,
+    policyId: row.policy_id ? String(row.policy_id) : null,
+    policyVersion: row.policy_version === null || row.policy_version === undefined ? null : Number(row.policy_version),
+    createdAt: new Date(row.created_at as string).toISOString(),
+  }));
+  const diff = diffPolicies(current, proposed);
+  const impact = buildPolicyImpact(proposed, current, actions);
+  const summary = {
+    diff,
+    impact: {
+      totalActions: impact.totalActions,
+      matched: impact.matched,
+      unmatched: impact.unmatched,
+      newlyGoverned: impact.newlyGoverned,
+      droppedFromScope: impact.droppedFromScope,
+      wouldBlockUncovered: impact.wouldBlockUncovered,
+      mayAllowPreviouslyDenied: impact.mayAllowPreviouslyDenied,
+      approvalGated: impact.approvalGated,
+    },
+  };
+  const id = uuid();
+  await db()`
+    INSERT INTO policy_change_requests
+      (id, org_id, environment_id, policy_id, policy_version, proposed_policy, previous_policy,
+       summary, note, requested_by, activate_at)
+    VALUES
+      (${id}, ${s.org.id}, ${environment.id}, ${proposed.id}, ${proposed.version},
+       ${db().json(proposed as never)}, ${current ? db().json(current as never) : null},
+       ${db().json(summary as never)}, ${body.data.note ?? null}, ${s.user.id},
+       ${body.data.activateAt ?? null})
+  `;
+  await audit({
+    orgId: s.org.id,
+    actorUserId: s.user.id,
+    action: "policy.change_requested",
+    target: id,
+    details: { environmentId: environment.id, policyId: proposed.id, version: proposed.version },
+  });
+  void emitWebhook(s.org.id, "policy.change_requested", {
+    changeId: id,
+    policyId: proposed.id,
+    version: proposed.version,
+    environmentId: environment.id,
+  });
+  const created = await loadPolicyChange(s.org.id, id, environment.id);
+  return c.json(policyChangeView(created!), 201);
+});
+
+routes.post("/v1/policy-changes/:id/approve", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const body = z
+    .object({ note: z.string().max(1000).optional(), activateAt: z.string().datetime().optional() })
+    .safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "Invalid approval request");
+  const requestedEnv = c.req.query("environmentId");
+  if (requestedEnv && !UUID_RE.test(requestedEnv)) return fail(c, 404, "not_found", "Policy change request not found");
+  const rows = UUID_RE.test(c.req.param("id"))
+    ? await db()`
+        SELECT pcr.*, u.email AS requested_by_email, u.name AS requested_by_name,
+               d.email AS decided_by_email, d.name AS decided_by_name
+          FROM policy_change_requests pcr
+          LEFT JOIN users u ON u.id = pcr.requested_by
+          LEFT JOIN users d ON d.id = pcr.decided_by
+         WHERE pcr.id = ${c.req.param("id")} AND pcr.org_id = ${s.org.id}
+           AND (${requestedEnv ?? null}::uuid IS NULL OR pcr.environment_id = ${requestedEnv ?? null}::uuid)
+         LIMIT 1
+      `
+    : [];
+  const row = rows[0] as PolicyChangeRow | undefined;
+  if (!row) return fail(c, 404, "not_found", "Policy change request not found");
+  if (row.status !== "pending") return fail(c, 409, "conflict", `Policy change is already ${row.status}`);
+  if (row.requested_by && String(row.requested_by) === s.user.id) {
+    return fail(c, 403, "forbidden", "A different owner or admin must approve this policy change");
+  }
+  const environment = await getEnvironment(s.org.id, String(row.environment_id));
+  if (!environment) return fail(c, 404, "not_found", "Environment not found");
+  const activateAt = body.data.activateAt ?? (row.activate_at ? new Date(row.activate_at as string).toISOString() : null);
+  const scheduled = Boolean(activateAt && new Date(activateAt).getTime() > Date.now() + 1000);
+  const claimed = await db()`
+    UPDATE policy_change_requests
+       SET status = ${scheduled ? "scheduled" : "approved"}, decided_by = ${s.user.id}, decided_at = now(),
+           decision_note = ${body.data.note ?? null}, activate_at = ${activateAt}
+     WHERE id = ${row.id as string} AND org_id = ${s.org.id} AND status = 'pending'
+     RETURNING id
+  `;
+  if (!claimed[0]) return fail(c, 409, "conflict", "Policy change was already decided");
+  if (!scheduled) {
+    try {
+      await broker.putPolicy(environment, String(row.policy_id), row.proposed_policy);
+    } catch (error) {
+      await db()`
+        UPDATE policy_change_requests
+           SET status = 'pending', decided_by = NULL, decided_at = NULL, decision_note = NULL
+         WHERE id = ${row.id as string} AND org_id = ${s.org.id} AND status = 'approved'
+      `.catch(() => {});
+      if (error instanceof broker.BrokerError) {
+        return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+      }
+      throw error;
+    }
+  }
+  await audit({
+    orgId: s.org.id,
+    actorUserId: s.user.id,
+    action: scheduled ? "policy.change_scheduled" : "policy.change_approved",
+    target: String(row.id),
+    details: { environmentId: String(row.environment_id), policyId: String(row.policy_id), version: Number(row.policy_version), activateAt },
+  });
+  if (!scheduled) {
+    void emitWebhook(s.org.id, "policy.upserted", {
+      policyId: String(row.policy_id),
+      environmentId: String(row.environment_id),
+      version: Number(row.policy_version),
+    });
+  }
+  void emitWebhook(s.org.id, "policy.change_approved", {
+    changeId: String(row.id),
+    policyId: String(row.policy_id),
+    environmentId: String(row.environment_id),
+    scheduled,
+  });
+  const updated = await loadPolicyChange(s.org.id, String(row.id), String(row.environment_id));
+  return c.json({ ...policyChangeView(updated!), applied: true });
+});
+
+routes.post("/v1/policy-changes/:id/reject", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const body = z.object({ note: z.string().max(1000).optional() }).safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "Invalid rejection request");
+  const requestedEnv = c.req.query("environmentId");
+  if (requestedEnv && !UUID_RE.test(requestedEnv)) return fail(c, 404, "not_found", "Policy change request not found");
+  const rows = UUID_RE.test(c.req.param("id"))
+    ? await db()`
+        SELECT pcr.*, u.email AS requested_by_email, u.name AS requested_by_name,
+               d.email AS decided_by_email, d.name AS decided_by_name
+          FROM policy_change_requests pcr
+          LEFT JOIN users u ON u.id = pcr.requested_by
+          LEFT JOIN users d ON d.id = pcr.decided_by
+         WHERE pcr.id = ${c.req.param("id")} AND pcr.org_id = ${s.org.id}
+           AND (${requestedEnv ?? null}::uuid IS NULL OR pcr.environment_id = ${requestedEnv ?? null}::uuid)
+         LIMIT 1
+      `
+    : [];
+  const row = rows[0] as PolicyChangeRow | undefined;
+  if (!row) return fail(c, 404, "not_found", "Policy change request not found");
+  if (row.status !== "pending") return fail(c, 409, "conflict", `Policy change is already ${row.status}`);
+  const rejectedRows = await db()`
+    UPDATE policy_change_requests
+       SET status = 'rejected', decided_by = ${s.user.id}, decided_at = now(),
+           decision_note = ${body.data.note ?? null}
+     WHERE id = ${row.id as string} AND org_id = ${s.org.id} AND status = 'pending'
+     RETURNING id
+  `;
+  if (!rejectedRows[0]) return fail(c, 409, "conflict", "Policy change was already decided");
+  await audit({
+    orgId: s.org.id,
+    actorUserId: s.user.id,
+    action: "policy.change_rejected",
+    target: String(row.id),
+    details: { environmentId: String(row.environment_id), policyId: String(row.policy_id) },
+  });
+  void emitWebhook(s.org.id, "policy.change_rejected", {
+    changeId: String(row.id),
+    policyId: String(row.policy_id),
+    environmentId: String(row.environment_id),
+  });
+  const updated = await loadPolicyChange(s.org.id, String(row.id), String(row.environment_id));
+  return c.json(policyChangeView(updated!));
+});
+
+routes.post("/v1/policy-changes/:id/cancel", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const requestedEnv = c.req.query("environmentId");
+  if (requestedEnv && !UUID_RE.test(requestedEnv)) return fail(c, 404, "not_found", "Policy change request not found");
+  const rows = UUID_RE.test(c.req.param("id"))
+    ? await db()`
+        SELECT pcr.*, u.email AS requested_by_email, u.name AS requested_by_name,
+               d.email AS decided_by_email, d.name AS decided_by_name
+          FROM policy_change_requests pcr
+          LEFT JOIN users u ON u.id = pcr.requested_by
+          LEFT JOIN users d ON d.id = pcr.decided_by
+         WHERE pcr.id = ${c.req.param("id")} AND pcr.org_id = ${s.org.id}
+           AND (${requestedEnv ?? null}::uuid IS NULL OR pcr.environment_id = ${requestedEnv ?? null}::uuid)
+         LIMIT 1
+      `
+    : [];
+  const row = rows[0] as PolicyChangeRow | undefined;
+  if (!row) return fail(c, 404, "not_found", "Policy change request not found");
+  if (row.status !== "pending") return fail(c, 409, "conflict", `Policy change is already ${row.status}`);
+  await db()`
+    UPDATE policy_change_requests
+       SET status = 'cancelled', decided_by = ${s.user.id}, decided_at = now()
+     WHERE id = ${row.id as string} AND org_id = ${s.org.id} AND status = 'pending'
+  `;
+  const updated = await loadPolicyChange(s.org.id, String(row.id), String(row.environment_id));
+  return c.json(policyChangeView(updated!));
+});
+
+routes.post("/v1/policies/:id/rollback", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const rows = await db()`
+    SELECT id, previous_policy, policy_version, decided_at
+      FROM policy_change_requests
+     WHERE org_id = ${s.org.id}
+       AND environment_id = ${environment.id}
+       AND policy_id = ${c.req.param("id")}
+       AND status = 'approved'
+       AND previous_policy IS NOT NULL
+     ORDER BY decided_at DESC NULLS LAST, created_at DESC
+     LIMIT 1
+  `;
+  const previous = rows[0] as Record<string, any> | undefined;
+  if (!previous?.previous_policy) {
+    return fail(c, 404, "not_found", "No previous policy version is available to roll back to");
+  }
+  try {
+    const result = await broker.putPolicy(environment, c.req.param("id"), previous.previous_policy);
+    await audit({
+      orgId: s.org.id,
+      actorUserId: s.user.id,
+      action: "policy.rolled_back",
+      target: c.req.param("id"),
+      details: { environmentId: environment.id, fromChangeId: previous.id, previousVersion: Number(previous.policy_version) - 1 },
+    });
+    void emitWebhook(s.org.id, "policy.upserted", {
+      policyId: c.req.param("id"),
+      environmentId: environment.id,
+      rolledBack: true,
+    });
+    return c.json({ status: "ok", policy: previous.previous_policy, broker: result });
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+    }
+    throw error;
+  }
+});
+
+routes.get("/v1/policy-drift", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return c.json({ items: [] });
+  let policies: Array<Record<string, any>> = [];
+  try {
+    const response = (await broker.listPolicies(environment)) as { items?: Array<Record<string, any>> };
+    policies = Array.isArray(response.items) ? response.items : [];
+  } catch {
+    return c.json({ items: [] });
+  }
+  const shadow = policies.filter((policy) => policy.mode === "monitor" || policy.mode === "recommend");
+  if (!shadow.length) return c.json({ items: [] });
+  const ids = shadow.map((policy) => String(policy.id));
+  const rows = await db()`
+    SELECT action_id, agent_id, tool, decision, outcome_status, policy_id, created_at,
+           payload->'authorization'->'authorization'->>'anomalyScore' AS anomaly_score
+      FROM actions
+     WHERE org_id = ${s.org.id}
+       AND environment_id = ${environment.id}
+       AND policy_id = ANY(${db().array(ids)})
+     ORDER BY created_at DESC
+     LIMIT 1000
+  `;
+  const violations = rows.filter((row) => Number(row.anomaly_score ?? 0) > 0);
+  const items = shadow.map((policy) => {
+    const id = String(policy.id);
+    const policyActions = rows.filter((row) => String(row.policy_id) === id);
+    const policyViolations = violations.filter((row) => String(row.policy_id) === id);
+    return {
+      policyId: id,
+      name: String(policy.name ?? id),
+      mode: String(policy.mode ?? "monitor"),
+      version: Number(policy.version ?? 0),
+      totalActions: policyActions.length,
+      violations: policyViolations.length,
+      violationRate: policyActions.length ? policyViolations.length / policyActions.length : 0,
+      recentViolations: policyViolations.slice(0, 10).map((row) => ({
+        actionId: String(row.action_id),
+        agentId: String(row.agent_id),
+        tool: String(row.tool),
+        decision: String(row.decision),
+        outcomeStatus: row.outcome_status ? String(row.outcome_status) : null,
+        createdAt: new Date(row.created_at as string).toISOString(),
+      })),
+    };
+  });
+  return c.json({ items });
 });
 
 // ── Reviews ────────────────────────────────────────────────────────────────
@@ -1761,6 +3203,118 @@ routes.post("/v1/reviews/:id/decision", requireRole("owner", "admin"), async (c)
 
 const approvalStatuses = ["pending", "approved", "rejected", "expired", "all"];
 
+routes.get("/v1/approval-settings", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "No environment");
+  return c.json(await getApprovalSettings(s.org.id, environment.id));
+});
+
+routes.put("/v1/approval-settings", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "No environment");
+  const body = z
+    .object({
+      enabled: z.boolean(),
+      reminderMinutes: z.number().int().min(1).max(1440),
+      escalateMinutes: z.number().int().min(1).max(1440),
+      notifyOnRequest: z.boolean(),
+      escalationRecipients: z.array(z.string().email()).max(20),
+      approvalQuorum: z.number().int().min(1).max(10).optional(),
+      slackWebhookUrl: z.string().max(2048).optional(),
+      teamsWebhookUrl: z.string().max(2048).optional(),
+      riskStepUpEnabled: z.boolean().optional(),
+      stepUpRiskLevel: z.enum(["medium", "high", "critical"]).optional(),
+      stepUpAmountThreshold: z.number().positive().nullable().optional(),
+      stepUpNewTool: z.boolean().optional(),
+      stepUpVelocityThreshold: z.number().int().min(1).max(10_000).nullable().optional(),
+    })
+    .refine((value) => value.escalateMinutes >= value.reminderMinutes, {
+      message: "escalateMinutes must be greater than or equal to reminderMinutes",
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) {
+    return fail(
+      c,
+      400,
+      "invalid_request",
+      body.error.issues[0]?.message ?? "Invalid approval escalation settings",
+    );
+  }
+  const current = await getApprovalSettings(s.org.id, environment.id);
+  try {
+    const saved = await saveApprovalSettings(
+      s.org.id,
+      environment.id,
+      {
+        enabled: body.data.enabled,
+        reminderMinutes: body.data.reminderMinutes,
+        escalateMinutes: body.data.escalateMinutes,
+        notifyOnRequest: body.data.notifyOnRequest,
+        escalationRecipients: body.data.escalationRecipients,
+        approvalQuorum: body.data.approvalQuorum ?? current.approvalQuorum ?? 1,
+        slackWebhookConfigured: current.slackWebhookConfigured,
+        teamsWebhookConfigured: current.teamsWebhookConfigured,
+        riskStepUpEnabled: body.data.riskStepUpEnabled ?? current.riskStepUpEnabled,
+        stepUpRiskLevel: body.data.stepUpRiskLevel ?? current.stepUpRiskLevel,
+        stepUpAmountThreshold:
+          body.data.stepUpAmountThreshold === undefined
+            ? current.stepUpAmountThreshold
+            : body.data.stepUpAmountThreshold,
+        stepUpNewTool: body.data.stepUpNewTool ?? current.stepUpNewTool,
+        stepUpVelocityThreshold:
+          body.data.stepUpVelocityThreshold === undefined
+            ? current.stepUpVelocityThreshold
+            : body.data.stepUpVelocityThreshold,
+        slackWebhookUrl: body.data.slackWebhookUrl,
+        teamsWebhookUrl: body.data.teamsWebhookUrl,
+      },
+      s.user.id,
+    );
+    await audit({
+      orgId: s.org.id,
+      actorUserId: s.user.id,
+      action: "approval.settings_updated",
+      target: environment.id,
+      details: {
+        enabled: saved.enabled,
+        reminderMinutes: saved.reminderMinutes,
+        escalateMinutes: saved.escalateMinutes,
+        recipientCount: saved.escalationRecipients.length,
+        approvalQuorum: saved.approvalQuorum,
+        riskStepUpEnabled: saved.riskStepUpEnabled,
+      },
+    });
+    return c.json(saved);
+  } catch (error) {
+    return fail(
+      c,
+      400,
+      "invalid_request",
+      error instanceof Error ? error.message : "Invalid approval settings",
+    );
+  }
+});
+
+routes.get("/v1/approval-events", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return c.json({ items: [] });
+  return c.json({ items: await listApprovalEvents(s.org.id, environment.id) });
+});
+
+routes.post("/v1/approvals/run-escalation", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "No environment");
+  const result = await runApprovalEscalations({
+    orgId: s.org.id,
+    environmentId: environment.id,
+  });
+  return c.json(result);
+});
+
 routes.get("/v1/approvals", requireRole("owner", "admin", "member"), async (c) => {
   const s = session(c);
   const environment = await currentEnvironment(c, s);
@@ -1797,38 +3351,34 @@ routes.post("/v1/approvals/:actionId", requireRole("owner", "admin"), async (c) 
   }
   const actionId = c.req.param("actionId");
   try {
-    const result = await broker.decideApproval(environment, actionId, {
+    const outcome = await decideApprovalForUser({
+      orgId: s.org.id,
+      environment,
+      actionId,
       decision: body.data.decision,
-      // The approver is the signed-in human; the broker records this in the receipt and
-      // the signed ledger. A client cannot claim someone else approved.
-      approver: {
-        id: s.user.oidc_subject ?? s.user.id,
-        approverType: "human",
+      note: body.data.note,
+      actor: {
+        userId: s.user.id,
+        approverId: s.user.oidc_subject ?? s.user.id,
         method: "oidc-session",
       },
-      note: body.data.note,
     });
-    await audit({
-      orgId: s.org.id,
-      actorUserId: s.user.id,
-      action: `action.approval_${body.data.decision === "approve" ? "approved" : "rejected"}`,
-      target: actionId,
-      details: { note: body.data.note ?? null, method: "oidc-session" },
-    });
-    // An approval releases the grant: record the now-authorized action in the action log.
-    const authorization = result.authorization as Record<string, unknown> | undefined;
-    if (authorization && authorization.receipt) {
-      await persistAction(environment, authorization);
+    if (outcome.kind === "pending_quorum") {
+      return c.json(
+        {
+          actionId: outcome.actionId,
+          status: "pending_quorum",
+          approvals: outcome.approvals,
+          required: outcome.required,
+        },
+        202,
+      );
     }
-    void emitWebhook(s.org.id, "action.approval_decided", {
-      actionId,
-      environmentId: environment.id,
-      decision: body.data.decision,
-      approver: s.user.oidc_subject ?? s.user.id,
-      receiptId: String(result.receiptId ?? ""),
-    });
-    return c.json(result);
+    return c.json(outcome.result);
   } catch (error) {
+    if (error instanceof ApprovalDecisionError) {
+      return fail(c, error.status, error.code, error.message);
+    }
     if (error instanceof broker.BrokerError) {
       return c.json(
         error.body ?? { error: { code: "broker_error", message: error.message } },
@@ -2144,6 +3694,7 @@ routes.get("/v1/evidence-packs/:id", async (c) => {
   `;
   const pack = rows[0];
   if (!pack) return fail(c, 404, "not_found", "Evidence pack not found");
+  const summary = pack.summary as EvidencePackSummary;
   return c.json({
     ...pack,
     hasShare: Boolean(
@@ -2151,7 +3702,57 @@ routes.get("/v1/evidence-packs/:id", async (c) => {
     ),
     downloadUrl: `/v1/evidence-packs/${pack.id}/download`,
     reportUrl: `/v1/evidence-packs/${pack.id}/report`,
+    reviewRoom:
+      summary && summary.version === 1
+        ? await evidenceReviewRoom(String(pack.id), summary, true)
+        : null,
   });
+});
+
+routes.post("/v1/evidence-packs/:id/comments", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const rows = await db()`
+    SELECT id, org_id, environment_id, status FROM evidence_packs
+     WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id}
+  `;
+  const pack = rows[0];
+  if (!pack || pack.status !== "ready") return fail(c, 404, "not_found", "Evidence pack not found");
+  const body = z
+    .object({ body: z.string().trim().min(1).max(4000) })
+    .safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "A comment body is required");
+  const id = uuid();
+  await db()`
+    INSERT INTO evidence_pack_comments
+      (id, pack_id, org_id, environment_id, author_kind, author_name, author_email, author_user_id, body)
+    VALUES
+      (${id}, ${pack.id}, ${pack.org_id}, ${pack.environment_id}, 'member',
+       ${s.user.name ?? s.user.email}, ${s.user.email}, ${s.user.id}, ${body.data.body})
+  `;
+  await audit({
+    orgId: s.org.id,
+    actorUserId: s.user.id,
+    action: "evidence_pack.commented",
+    target: String(pack.id),
+    details: { authorKind: "member" },
+  });
+  const commentRows = await db()`
+    SELECT id, author_kind, author_name, author_email, body, created_at, resolved_at
+      FROM evidence_pack_comments WHERE id = ${id}
+  `;
+  return c.json(reviewCommentView(commentRows[0] as Record<string, any>), 201);
+});
+
+routes.post("/v1/evidence-packs/:id/comments/:commentId/resolve", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const result = await db()`
+    UPDATE evidence_pack_comments
+       SET resolved_at = COALESCE(resolved_at, now()), resolved_by = COALESCE(resolved_by, ${s.user.id})
+     WHERE id = ${c.req.param("commentId")} AND pack_id = ${c.req.param("id")} AND org_id = ${s.org.id}
+     RETURNING id, author_kind, author_name, author_email, body, created_at, resolved_at
+  `;
+  if (!result[0]) return fail(c, 404, "not_found", "Comment not found");
+  return c.json(reviewCommentView(result[0] as Record<string, any>));
 });
 
 routes.get("/v1/evidence-packs/:id/report", async (c) => {
@@ -2167,11 +3768,15 @@ routes.get("/v1/evidence-packs/:id/report", async (c) => {
   if (!summary || summary.version !== 1) {
     return fail(c, 409, "rebuild_required", "This pack predates reviewer reports; rebuild it");
   }
-  const html = renderEvidenceReport(summary, {
-    id: String(pack.id),
-    createdAt: String(pack.created_at),
-    expiresAt: pack.expires_at ? String(pack.expires_at) : null,
-  });
+  const html = renderEvidenceReport(
+    summary,
+    {
+      id: String(pack.id),
+      createdAt: String(pack.created_at),
+      expiresAt: pack.expires_at ? String(pack.expires_at) : null,
+    },
+    await evidenceReviewRoom(String(pack.id), summary, true),
+  );
   return new Response(html, {
     status: 200,
     headers: {
@@ -2254,6 +3859,218 @@ routes.get("/v1/evidence-packs/:id/download", async (c) => {
       "cache-control": "no-store",
     },
   });
+});
+
+routes.get("/v1/evidence-schedule", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "No environment");
+  return c.json(await getEvidenceSchedule(s.org.id, environment.id));
+});
+
+routes.put("/v1/evidence-schedule", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "No environment");
+  const body = z
+    .object({
+      enabled: z.boolean(),
+      cadence: z.enum(["daily", "weekly", "monthly"]),
+      frameworks: z.array(z.enum(["soc2", "iso42001", "eu-ai-act", "nist-ai-rmf", "dora"])).min(1),
+      sinceDays: z.number().int().min(1).max(3650),
+      recipients: z.array(z.string().email()).max(20),
+      slackWebhookUrl: z.string().max(2048).optional(),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", body.error.issues[0]?.message ?? "Invalid schedule");
+  const saved = await saveEvidenceSchedule(s.org.id, environment.id, body.data, s.user.id);
+  await audit({
+    orgId: s.org.id,
+    actorUserId: s.user.id,
+    action: "evidence.schedule_updated",
+    target: environment.id,
+    details: { enabled: saved.enabled, cadence: saved.cadence, recipientCount: saved.recipients.length },
+  });
+  return c.json(saved);
+});
+
+routes.post("/v1/evidence-schedule/run", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "No environment");
+  const result = await runDueEvidencePackSchedules({
+    orgId: s.org.id,
+    environmentId: environment.id,
+    force: true,
+  });
+  return c.json(result);
+});
+
+routes.post("/v1/evidence-packs/:id/legal-hold", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const body = z.object({ legalHold: z.boolean() }).safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "legalHold must be a boolean");
+  const rows = await db()`
+    UPDATE evidence_packs
+       SET legal_hold = ${body.data.legalHold}
+     WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id}
+     RETURNING id, legal_hold
+  `;
+  if (!rows[0]) return fail(c, 404, "not_found", "Evidence pack not found");
+  await audit({
+    orgId: s.org.id,
+    actorUserId: s.user.id,
+    action: body.data.legalHold ? "evidence_pack.legal_hold_set" : "evidence_pack.legal_hold_cleared",
+    target: c.req.param("id"),
+    details: {},
+  });
+  return c.json({ id: rows[0].id, legalHold: rows[0].legal_hold });
+});
+
+routes.get("/v1/evidence-packs/:id/diff", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const rows = await db()`
+    SELECT id, environment_id, summary, created_at
+      FROM evidence_packs
+     WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id}
+     LIMIT 1
+  `;
+  const current = rows[0] as Record<string, any> | undefined;
+  if (!current) return fail(c, 404, "not_found", "Evidence pack not found");
+  const currentSummary = current.summary as EvidencePackSummary;
+  if (!currentSummary || currentSummary.version !== 1) {
+    return fail(c, 409, "rebuild_required", "This pack predates reviewer reports; rebuild it");
+  }
+  const previousRows = await db()`
+    SELECT id, summary, created_at
+      FROM evidence_packs
+     WHERE org_id = ${s.org.id}
+       AND environment_id = ${current.environment_id as string}
+       AND status = 'ready'
+       AND created_at < ${current.created_at as string}
+       AND id <> ${current.id as string}
+     ORDER BY created_at DESC
+     LIMIT 1
+  `;
+  const previous = previousRows[0] as Record<string, any> | undefined;
+  const previousSummary = previous?.summary as EvidencePackSummary | undefined;
+  return c.json(
+    diffEvidenceSummaries(
+      currentSummary,
+      previousSummary && previousSummary.version === 1 ? previousSummary : null,
+      previous ? { id: String(previous.id), createdAt: new Date(previous.created_at as string).toISOString() } : null,
+    ),
+  );
+});
+
+routes.get("/v1/policy-fixtures", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return c.json({ items: [] });
+  const rows = await db()`
+    SELECT id, name, policy_id, fixture, created_at, updated_at
+      FROM policy_test_fixtures
+     WHERE org_id = ${s.org.id} AND environment_id = ${environment.id}
+     ORDER BY created_at DESC LIMIT 100
+  `;
+  return c.json({
+    items: rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      policyId: row.policy_id,
+      fixture: row.fixture,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })),
+  });
+});
+
+routes.post("/v1/policy-fixtures", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "Create an environment first");
+  const body = z
+    .object({
+      name: z.string().trim().min(1).max(160),
+      policyId: z.string().trim().min(1).max(128),
+      fixture: z.record(z.string(), z.unknown()),
+    })
+    .safeParse(await requestBody(c));
+  if (!body.success) return fail(c, 400, "invalid_request", "Invalid policy fixture");
+  const calls = (body.data.fixture as { calls?: unknown }).calls;
+  if (!Array.isArray(calls) || calls.length === 0) {
+    return fail(c, 400, "invalid_request", "Fixture must include a non-empty calls array");
+  }
+  const id = uuid();
+  await db()`
+    INSERT INTO policy_test_fixtures (id, org_id, environment_id, name, policy_id, fixture, created_by)
+    VALUES (${id}, ${s.org.id}, ${environment.id}, ${body.data.name}, ${body.data.policyId},
+            ${db().json(body.data.fixture as never)}, ${s.user.id})
+  `;
+  await audit({ orgId: s.org.id, actorUserId: s.user.id, action: "policy.fixture_created", target: id, details: { policyId: body.data.policyId } });
+  return c.json({ id, name: body.data.name, policyId: body.data.policyId, fixture: body.data.fixture }, 201);
+});
+
+routes.delete("/v1/policy-fixtures/:id", requireRole("owner", "admin"), async (c) => {
+  const s = session(c);
+  const result = await db()`
+    DELETE FROM policy_test_fixtures
+     WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id}
+     RETURNING id
+  `;
+  if (!result[0]) return fail(c, 404, "not_found", "Fixture not found");
+  return c.json({ deleted: true });
+});
+
+routes.post("/v1/policy-fixtures/:id/run", requireRole("owner", "admin", "member"), async (c) => {
+  const s = session(c);
+  const environment = await currentEnvironment(c, s);
+  if (!environment) return fail(c, 404, "not_found", "No environment");
+  const rows = await db()`
+    SELECT id, policy_id, fixture FROM policy_test_fixtures
+     WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id} AND environment_id = ${environment.id}
+     LIMIT 1
+  `;
+  const row = rows[0] as Record<string, any> | undefined;
+  if (!row) return fail(c, 404, "not_found", "Fixture not found");
+  const fixture = row.fixture as { policy?: unknown; calls?: Array<Record<string, unknown>> };
+  let policy = fixture.policy;
+  if (!policy) {
+    try {
+      const current = (await broker.getPolicy(environment, String(row.policy_id))) as { policy?: unknown };
+      policy = current.policy;
+    } catch (error) {
+      if (error instanceof broker.BrokerError) {
+        return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+      }
+      throw error;
+    }
+  }
+  try {
+    const simulated = (await broker.simulatePolicy(
+      environment,
+      policy,
+      (fixture.calls ?? []) as Array<{ tool: string; args?: unknown; agentId?: string; userId?: string }>,
+    )) as { results?: Array<Record<string, any>> };
+    const results = simulated.results ?? [];
+    const resultsWithExpectations = results.map((result, index) => {
+      const expect = ((fixture.calls ?? [])[index]?.expect ?? {}) as Record<string, unknown>;
+      const failures: string[] = [];
+      if (expect.decision && expect.decision !== result.decision) failures.push(`expected ${String(expect.decision)}, got ${String(result.decision)}`);
+      if (typeof expect.wouldDeny === "boolean" && expect.wouldDeny !== Boolean(result.wouldDeny)) failures.push(`expected wouldDeny=${String(expect.wouldDeny)}`);
+      if (typeof expect.requiresApproval === "boolean" && expect.requiresApproval !== Boolean(result.requiresApproval)) failures.push(`expected requiresApproval=${String(expect.requiresApproval)}`);
+      return { ...result, passed: failures.length === 0, failures };
+    });
+    return c.json({
+      passed: resultsWithExpectations.every((item) => item.passed),
+      results: resultsWithExpectations,
+    });
+  } catch (error) {
+    if (error instanceof broker.BrokerError) {
+      return c.json(error.body ?? { error: { code: "broker_error", message: error.message } }, error.status as 400);
+    }
+    throw error;
+  }
 });
 
 // ── Billing ────────────────────────────────────────────────────────────────

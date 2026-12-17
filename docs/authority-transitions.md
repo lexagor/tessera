@@ -64,3 +64,60 @@ broker's `x-tessera-admin` operator token. The control plane supplies both.
 If issuance fails after an approval is consumed (for example, the provider is down), the hold is
 not silently retried. The action is re-requested and re-approved; that is deliberate, because a
 credential must never be minted from a stale human decision.
+
+## Approval notifications and escalation
+
+Holds are operational work with a deadline, so the control plane notifies approvers and
+escalates when a hold is not decided in time:
+
+- On request (`notify_on_request`), owners and admins receive an email (when email is configured)
+  and an `action.approval_requested` webhook.
+- After `reminder_minutes`, the background worker sends a reminder
+  (`action.approval_reminder`) and records it once per hold.
+- After `escalate_minutes` or when the hold is nearly expired, it escalates
+  (`action.approval_escalated`) to owners/admins plus the configured
+  `escalationRecipients` list. Notification events are deduplicated per `(action_id, level)`.
+- Settings are per environment: `GET/PUT /v1/approval-settings`; recent events are available at
+  `GET /v1/approval-events`, and `POST /v1/approvals/run-escalation` triggers a check manually.
+  Email links deep-link to `/approvals?hold=<actionId>`.
+
+## Agent kill switch
+
+`POST /v1/agents/:agentId/revoke` (owner/admin, with `confirm` set to the exact agent id) is the
+emergency stop for a compromised or misbehaving agent. It calls the broker's revocation registry
+with `kind = "agent"`, appends a signed `authority.revoked` ledger event, writes an audit log
+entry, and emits an `agent.revoked` webhook. The broker denies new authorizations for that agent
+and refuses to release pending approvals for it. Revocations are listed at `GET /v1/revocations`
+and shown on the agent profile in the portal.
+
+
+## Environment freeze, quorum, and revocation drills
+
+- **Environment freeze:** `POST /v1/environments/{id}/freeze` (owner/admin) blocks new
+  authorizations/records/proxy calls for the whole environment with `423 environment_frozen`;
+  `POST /v1/environments/{id}/thaw` restores traffic. Both emit audit/webhook events.
+- **Approval quorum:** `approvalQuorum` in approval settings requires N distinct owner/admin
+  approvals before a held action is released. Votes are stored in `approval_votes`; the broker is
+  called only when the quorum is met.
+- **Revocation drill:** `POST /v1/revocation-drills` revokes a synthetic `drill-*` agent, verifies
+  the revocation is listed and the signed ledger event exists, and stores a signed report with a
+  SHA-256 report digest. Results appear on the portal Authority transitions page.
+
+
+## Approval quorum cleanup, chat actions, and risk step-up
+
+- Quorum votes in `approval_votes` are deleted once a hold is decided, or when the broker returns
+  a terminal refusal (expired/already decided/missing). Votes older than 24 hours are swept by
+  the escalation worker.
+- Approval notifications can include Slack and Microsoft Teams incoming webhooks. Chat messages
+  link to the signed-in Tessera approval queue; email notifications include signed, short-lived
+  approve/reject links (`GET/POST /v1/approvals/action/{token}`) bound to the recipient's
+  workspace owner/admin membership. Anonymous action links are refused. Slack interactivity is
+  supported at `POST /v1/integrations/slack/interactions` (verified with `SLACK_SIGNING_SECRET`
+  and mapped to a workspace approver through `SLACK_BOT_TOKEN`), and
+  `POST /v1/integrations/teams/actions` accepts a recipient-bound signed token when
+  `TEAMS_ACTION_SECRET` is set.
+- Risk-based step-up (`riskStepUpEnabled` in approval settings) evaluates per-tool metadata risk
+  level, argument amount thresholds, first use of a tool by an agent, and hourly agent velocity.
+  Matching calls are sent to the broker with a `stepUp` requirement, which creates the same
+  durable human-approval hold even when the policy grant does not set `requiresApproval`.

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 
@@ -46,6 +46,11 @@ export function EvidencePage() {
   const [since, setSince] = useState(() => day(new Date(Date.now() - 30 * 86_400_000)));
   const [until, setUntil] = useState(() => day(new Date()));
   const [recipients, setRecipients] = useState("");
+  const [scheduleCadence, setScheduleCadence] = useState<"daily" | "weekly" | "monthly">("weekly");
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduleRecipients, setScheduleRecipients] = useState("");
+  const [scheduleSlack, setScheduleSlack] = useState("");
+  const [scheduleNotice, setScheduleNotice] = useState<string | null>(null);
 
   const readiness = useQuery({
     queryKey: ["evidence-readiness", environmentId],
@@ -58,6 +63,61 @@ export function EvidencePage() {
       api<{ items: EvidencePack[] }>(`/v1/evidence-packs${environmentQuery(environmentId)}`),
     enabled: Boolean(environmentId),
   });
+  const schedule = useQuery({
+    queryKey: ["evidence-schedule", environmentId],
+    queryFn: () =>
+      api<{
+        enabled: boolean;
+        cadence: "daily" | "weekly" | "monthly";
+        frameworks: string[];
+        sinceDays: number;
+        recipients: string[];
+        hasSlackWebhook: boolean;
+        nextRunAt: string | null;
+      }>(`/v1/evidence-schedule${environmentQuery(environmentId)}`),
+    enabled: Boolean(environmentId),
+  });
+  useEffect(() => {
+    if (!schedule.data) return;
+    setScheduleEnabled(Boolean(schedule.data.enabled));
+    setScheduleCadence(schedule.data.cadence ?? "weekly");
+    setScheduleRecipients((schedule.data.recipients ?? []).join(", "));
+  }, [schedule.data]);
+  const saveSchedule = useMutation({
+    mutationFn: () =>
+      api(`/v1/evidence-schedule${environmentQuery(environmentId)}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: scheduleEnabled,
+          cadence: scheduleCadence,
+          frameworks: FRAMEWORK_OPTIONS.map((item) => item.id),
+          sinceDays: 30,
+          recipients: scheduleRecipients.split(",").map((item) => item.trim()).filter(Boolean),
+          ...(scheduleSlack.trim() ? { slackWebhookUrl: scheduleSlack.trim() } : {}),
+        }),
+      }),
+    onSuccess: async () => {
+      setError(null);
+      setScheduleNotice("Evidence schedule saved.");
+      setScheduleSlack("");
+      await queryClient.invalidateQueries({ queryKey: ["evidence-schedule"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
+  const runSchedule = useMutation({
+    mutationFn: () =>
+      api<{ created: Array<{ id: string }> }>(`/v1/evidence-schedule/run${environmentQuery(environmentId)}`, {
+        method: "POST",
+        body: "{}",
+      }),
+    onSuccess: async (result) => {
+      setError(null);
+      setScheduleNotice(`Generated ${result.created.length} scheduled pack${result.created.length === 1 ? "" : "s"}.`);
+      await queryClient.invalidateQueries({ queryKey: ["evidence-packs"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
+
   const create = useMutation({
     mutationFn: () =>
       api<{ id: string }>(`/v1/evidence-packs${environmentQuery(environmentId)}`, {
@@ -189,6 +249,53 @@ export function EvidencePage() {
             reviewer-ready report.
           </EmptyState>
         )}
+      </Card>
+
+      <Card style={{ marginTop: 16 }}>
+        <div className="tf-actions" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
+          <div>
+            <div className="tf-kpi-label">Scheduled packs</div>
+            <h2 style={{ margin: "6px 0 4px", fontSize: 18 }}>Automatic evidence snapshots</h2>
+            <p className="tf-muted" style={{ margin: 0, maxWidth: "66ch" }}>
+              Generate a signed evidence pack on a cadence and email recipients or post a Slack
+              notification when it is ready.
+            </p>
+          </div>
+          <Badge tone={schedule.data?.enabled ? "ok" : "muted"}>
+            {schedule.data?.enabled ? "enabled" : "disabled"}
+          </Badge>
+        </div>
+        {scheduleNotice ? <div className="tf-notice ok" role="status" style={{ marginTop: 12, marginBottom: 0 }}><span>{scheduleNotice}</span></div> : null}
+        <div className="tf-form-grid" style={{ marginTop: 14 }}>
+          <label className="tf-field">Cadence
+            <select className="tf-select" value={scheduleCadence} onChange={(event) => setScheduleCadence(event.target.value as typeof scheduleCadence)}>
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+              <option value="monthly">Monthly</option>
+            </select>
+          </label>
+          <label className="tf-field">Email recipients (comma-separated)
+            <input className="tf-input" value={scheduleRecipients} onChange={(event) => setScheduleRecipients(event.target.value)} placeholder="security@company.com" />
+          </label>
+          <label className="tf-field" style={{ gridColumn: "1 / -1" }}>Slack webhook URL (optional{schedule.data?.hasSlackWebhook ? " · configured" : ""})
+            <input className="tf-input" value={scheduleSlack} onChange={(event) => setScheduleSlack(event.target.value)} placeholder="https://hooks.slack.com/services/…" />
+          </label>
+        </div>
+        <div className="tf-actions" style={{ marginTop: 12 }}>
+          <label className="tf-check">
+            <input type="checkbox" checked={scheduleEnabled} onChange={(event) => setScheduleEnabled(event.target.checked)} />
+            Enable schedule
+          </label>
+          <Button variant="primary" onClick={() => saveSchedule.mutate()} disabled={saveSchedule.isPending}>
+            {saveSchedule.isPending ? "Saving…" : "Save schedule"}
+          </Button>
+          <Button onClick={() => runSchedule.mutate()} disabled={runSchedule.isPending}>
+            {runSchedule.isPending ? "Generating…" : "Generate now"}
+          </Button>
+          {schedule.data?.nextRunAt ? (
+            <span className="tf-muted" style={{ fontSize: 12 }}>Next run {formatDate(schedule.data.nextRunAt)}</span>
+          ) : null}
+        </div>
       </Card>
 
       {showBuild ? (

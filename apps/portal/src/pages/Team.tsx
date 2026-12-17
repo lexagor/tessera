@@ -54,6 +54,19 @@ export function TeamPage() {
     queryKey: ["invites"],
     queryFn: () => api<{ items: Invite[] }>("/v1/invites"),
   });
+  const scimGroups = useQuery({
+    queryKey: ["scim-groups"],
+    queryFn: () => api<{ items: Array<{ id: string; displayName: string; role: string; memberCount: number; updatedAt: string }> }>("/v1/scim-groups"),
+  });
+  const updateGroupRole = useMutation({
+    mutationFn: ({ id, role }: { id: string; role: string }) =>
+      api(`/v1/scim-groups/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ role }) }),
+    onSuccess: async () => {
+      setError(null);
+      await queryClient.invalidateQueries({ queryKey: ["scim-groups"] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : String(err)),
+  });
 
   const invite = useMutation({
     mutationFn: () =>
@@ -193,6 +206,35 @@ export function TeamPage() {
           )}
         </Card>
       </div>
+
+      {scimGroups.data?.items.length ? (
+        <Card style={{ marginTop: 16 }}>
+          <div className="tf-kpi-label">SCIM groups</div>
+          <h2 style={{ margin: "6px 0 10px", fontSize: 18 }}>Identity-provider group → role mapping</h2>
+          <div className="tf-list">
+            {scimGroups.data.items.map((group) => (
+              <div className="tf-list-row" key={group.id}>
+                <div>
+                  <strong>{group.displayName}</strong>
+                  <div className="tf-muted">{group.memberCount} member{group.memberCount === 1 ? "" : "s"} · updated {formatDate(group.updatedAt)}</div>
+                </div>
+                <select
+                  className="tf-select"
+                  aria-label={`Role for ${group.displayName}`}
+                  style={{ maxWidth: 140 }}
+                  disabled={!canInvite || updateGroupRole.isPending}
+                  value={group.role}
+                  onChange={(event) => updateGroupRole.mutate({ id: group.id, role: event.target.value })}
+                >
+                  <option value="admin">Admin</option>
+                  <option value="member">Member</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : null}
     </>
   );
 }

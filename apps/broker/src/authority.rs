@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 
@@ -23,6 +24,12 @@ pub struct AuthorityVerifier {
     pub audience: String,
     pub require_token: bool,
     pub replay: Arc<dyn Cache>,
+    /// Optional external OIDC/JWKS issuer: when a token uses an asymmetric algorithm the
+    /// broker verifies it directly against the issuer's JWKS instead of an API-minted HS256.
+    pub oidc_jwks_url: Option<String>,
+    pub oidc_issuer: Option<String>,
+    pub oidc_audience: Option<String>,
+    pub jwks_cache: Arc<tokio::sync::Mutex<Option<(std::time::Instant, JwkSet)>>>,
 }
 
 impl Default for AuthorityVerifier {
@@ -33,6 +40,10 @@ impl Default for AuthorityVerifier {
             audience: "tessera-broker".to_string(),
             require_token: false,
             replay: Arc::new(MemoryCache::with_capacity(100_000)),
+            oidc_jwks_url: None,
+            oidc_issuer: None,
+            oidc_audience: None,
+            jwks_cache: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 }
@@ -59,6 +70,35 @@ fn now_ts() -> String {
 }
 
 impl AuthorityVerifier {
+    async fn load_jwks(&self, url: &str) -> Result<JwkSet, BrokerError> {
+        {
+            let guard = self.jwks_cache.lock().await;
+            if let Some((fetched_at, set)) = guard.as_ref() {
+                if fetched_at.elapsed() < std::time::Duration::from_secs(300) {
+                    return Ok(set.clone());
+                }
+            }
+        }
+        let response = reqwest::Client::new()
+            .get(url)
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|e| BrokerError::Invalid(format!("OIDC JWKS fetch failed: {e}")))?;
+        if !response.status().is_success() {
+            return Err(BrokerError::Invalid(format!(
+                "OIDC JWKS endpoint returned {}",
+                response.status()
+            )));
+        }
+        let set: JwkSet = response
+            .json()
+            .await
+            .map_err(|e| BrokerError::Invalid(format!("invalid OIDC JWKS JSON: {e}")))?;
+        *self.jwks_cache.lock().await = Some((std::time::Instant::now(), set.clone()));
+        Ok(set)
+    }
+
     /// Verify a token and return the principal it authorizes.
     ///
     /// `Ok(None)` means no token was supplied and the deployment does not require one.
@@ -76,59 +116,94 @@ impl AuthorityVerifier {
             }
             return Ok(None);
         };
-        if self.keys.is_empty() {
-            return Err(BrokerError::Invalid(
-                "authority token verification is not configured".into(),
-            ));
-        }
-        for key in &self.keys {
-            if key.secret.len() < 32 {
-                return Err(BrokerError::Invalid(
-                    "authority HMAC secret must be at least 32 bytes".into(),
-                ));
-            }
-        }
-
         let header = decode_header(token)
             .map_err(|e| BrokerError::Invalid(format!("invalid authority token header: {e}")))?;
-        let candidates: Vec<&AuthorityKey> = match header.kid.as_deref() {
-            Some(kid) => self.keys.iter().filter(|key| key.kid == kid).collect(),
-            None => self.keys.iter().collect(),
-        };
-        if candidates.is_empty() {
-            return Err(BrokerError::Invalid(
-                "authority token uses an unknown key id".into(),
-            ));
-        }
-
-        let mut validation = Validation::new(Algorithm::HS256);
-        validation.set_issuer(&[self.issuer.as_str()]);
-        validation.set_audience(&[self.audience.as_str()]);
-        validation.validate_exp = true;
-
-        let mut last_error = None;
-        let mut claims = None;
-        for key in candidates {
-            match decode::<AuthorityClaims>(
-                token,
-                &DecodingKey::from_secret(key.secret.as_bytes()),
-                &validation,
-            ) {
-                Ok(data) => {
-                    claims = Some(data.claims);
-                    break;
-                }
-                Err(error) => last_error = Some(error),
+        let (claims, verification_method) = if header.alg == Algorithm::HS256 {
+            if self.keys.is_empty() {
+                return Err(BrokerError::Invalid(
+                    "authority token verification is not configured".into(),
+                ));
             }
-        }
-        let claims = claims.ok_or_else(|| {
-            BrokerError::Invalid(format!(
-                "invalid authority token: {}",
-                last_error
-                    .map(|error| error.to_string())
-                    .unwrap_or_else(|| "verification failed".to_string())
-            ))
-        })?;
+            for key in &self.keys {
+                if key.secret.len() < 32 {
+                    return Err(BrokerError::Invalid(
+                        "authority HMAC secret must be at least 32 bytes".into(),
+                    ));
+                }
+            }
+            let candidates: Vec<&AuthorityKey> = match header.kid.as_deref() {
+                Some(kid) => self.keys.iter().filter(|key| key.kid == kid).collect(),
+                None => self.keys.iter().collect(),
+            };
+            if candidates.is_empty() {
+                return Err(BrokerError::Invalid(
+                    "authority token uses an unknown key id".into(),
+                ));
+            }
+            let mut validation = Validation::new(Algorithm::HS256);
+            validation.set_issuer(&[self.issuer.as_str()]);
+            validation.set_audience(&[self.audience.as_str()]);
+            validation.validate_exp = true;
+            let mut last_error = None;
+            let mut claims = None;
+            for key in candidates {
+                match decode::<AuthorityClaims>(
+                    token,
+                    &DecodingKey::from_secret(key.secret.as_bytes()),
+                    &validation,
+                ) {
+                    Ok(data) => {
+                        claims = Some(data.claims);
+                        break;
+                    }
+                    Err(error) => last_error = Some(error),
+                }
+            }
+            let claims = claims.ok_or_else(|| {
+                BrokerError::Invalid(format!(
+                    "invalid authority token: {}",
+                    last_error
+                        .map(|error| error.to_string())
+                        .unwrap_or_else(|| "verification failed".to_string())
+                ))
+            })?;
+            (claims, "hmac-jwt".to_string())
+        } else {
+            let jwks_url = self.oidc_jwks_url.as_deref().ok_or_else(|| {
+                BrokerError::Invalid(
+                    "authority token uses an asymmetric algorithm but OIDC_JWKS_URL is not configured".into(),
+                )
+            })?;
+            let jwks = self.load_jwks(jwks_url).await?;
+            let jwk = match header.kid.as_deref() {
+                Some(kid) => jwks.find(kid).ok_or_else(|| {
+                    BrokerError::Invalid("authority token uses an unknown OIDC key id".into())
+                })?,
+                None if jwks.keys.len() == 1 => &jwks.keys[0],
+                None => {
+                    return Err(BrokerError::Invalid(
+                        "authority token has no kid and the JWKS has multiple keys".into(),
+                    ))
+                }
+            };
+            let key = DecodingKey::from_jwk(jwk)
+                .map_err(|e| BrokerError::Invalid(format!("invalid OIDC JWK: {e}")))?;
+            let mut validation = Validation::new(header.alg);
+            if let Some(issuer) = &self.oidc_issuer {
+                validation.set_issuer(&[issuer.as_str()]);
+            } else {
+                validation.set_issuer(&[self.issuer.as_str()]);
+            }
+            if let Some(audience) = &self.oidc_audience {
+                validation.set_audience(&[audience.as_str()]);
+            } else {
+                validation.validate_aud = false;
+            }
+            validation.validate_exp = true;
+            let data = decode::<AuthorityClaims>(token, &key, &validation)
+                .map_err(|e| BrokerError::Invalid(format!("invalid OIDC authority token: {e}")))?;
+            (data.claims, "oidc-jwks".to_string())
+        };
 
         if claims.sub.is_empty() || claims.sub.len() > 256 {
             return Err(BrokerError::Invalid(
@@ -219,7 +294,7 @@ impl AuthorityVerifier {
             authority_ref,
             authority_hash: canonical::keccak256_str(token),
             verified_at: Some(now_ts()),
-            verification_method: "hmac-jwt".to_string(),
+            verification_method,
         }))
     }
 }

@@ -164,6 +164,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         )
         .route("/v1/policies", get(list_policies))
         .route("/v1/policies/propose", get(propose_policy_handler))
+        .route("/v1/policies/simulate", post(simulate_policy_handler))
         .route(
             "/v1/policies/:id",
             get(get_policy).put(put_policy).delete(delete_policy),
@@ -1646,6 +1647,106 @@ async fn propose_policy_handler(
         "policy": proposal.policy,
         "evidence": proposal.evidence,
         "notes": proposal.notes,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SimulateCall {
+    #[serde(default)]
+    agent_id: String,
+    #[serde(default)]
+    user_id: String,
+    tool: String,
+    #[serde(default)]
+    args: Value,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SimulatePolicyRequest {
+    policy: Policy,
+    #[serde(default)]
+    calls: Vec<SimulateCall>,
+}
+
+/// Evaluate a draft policy against sample calls without storing or applying anything.
+/// Returns both the decision under the policy's configured mode and the strict
+/// (enforce-mode) result so the portal can preview shadow-mode impact.
+async fn simulate_policy_handler(
+    State(_state): State<Arc<AppState>>,
+    Extension(_tenant): Extension<Tenant>,
+    scope: Option<Extension<ApiKeyScope>>,
+    Json(body): Json<SimulatePolicyRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !capability_allowed(&scope, "read") {
+        return Err(denied_capability("read"));
+    }
+    if body.calls.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "calls must contain at least one sample call" })),
+        ));
+    }
+    if body.calls.len() > 200 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "at most 200 sample calls may be simulated" })),
+        ));
+    }
+    let mut enforce_policy = body.policy.clone();
+    enforce_policy.mode = crate::policy::PolicyMode::Enforce;
+    let mut results = Vec::with_capacity(body.calls.len());
+    for (index, call) in body.calls.iter().enumerate() {
+        let args = if call.args.is_null() {
+            json!({})
+        } else {
+            call.args.clone()
+        };
+        if args.as_object().is_none() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("call {index}: args must be a JSON object") })),
+            ));
+        }
+        let resource = crate::issuers::resource_from_tool(&call.tool);
+        let ctx = crate::policy::PolicyContext {
+            agent_id: if call.agent_id.is_empty() {
+                "simulated-agent".to_string()
+            } else {
+                call.agent_id.clone()
+            },
+            user_id: if call.user_id.is_empty() {
+                "simulated-user".to_string()
+            } else {
+                call.user_id.clone()
+            },
+            resource: resource.clone(),
+            args,
+        };
+        let evaluated = crate::policy::evaluate(std::slice::from_ref(&body.policy), &ctx);
+        let strict = crate::policy::evaluate(std::slice::from_ref(&enforce_policy), &ctx);
+        results.push(json!({
+            "index": index,
+            "tool": call.tool,
+            "resource": resource,
+            "decision": if evaluated.allow { "allow" } else { "deny" },
+            "allow": evaluated.allow,
+            "wouldDeny": !strict.allow,
+            "requiresApproval": evaluated.approval.is_some(),
+            "approval": evaluated.approval,
+            "reason": evaluated.reason,
+            "strictReason": strict.reason,
+            "policyId": evaluated.policy_id,
+            "policyVersion": evaluated.policy_version,
+            "policyHash": evaluated.policy_hash,
+            "mode": body.policy.mode.as_str(),
+        }));
+    }
+    Ok(Json(json!({
+        "mode": body.policy.mode.as_str(),
+        "policyHash": body.policy.content_hash(),
+        "results": results,
     })))
 }
 

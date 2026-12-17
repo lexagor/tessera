@@ -311,6 +311,85 @@ export function proposePolicy(
   return request("/v1/policies/propose", {}, environment);
 }
 
+export function revokeAgent(
+  environment: EnvironmentWithKey,
+  agentId: string,
+  reason?: string,
+): Promise<Record<string, unknown>> {
+  return request(
+    "/v1/revoke",
+    {
+      method: "POST",
+      body: JSON.stringify({ target: agentId, kind: "agent", reason }),
+      headers: env.BROKER_ADMIN_TOKEN
+        ? { "x-tessera-admin": env.BROKER_ADMIN_TOKEN }
+        : {},
+    },
+    environment,
+  );
+}
+
+export function listRevocations(
+  environment: EnvironmentWithKey,
+): Promise<{ items: Record<string, unknown>[] }> {
+  return request("/v1/revocations", {}, environment);
+}
+
+export function listToolPins(
+  environment: EnvironmentWithKey,
+): Promise<{ count: number; items: Record<string, unknown>[] }> {
+  return request("/v1/tools", {}, environment);
+}
+
+export function putToolPin(
+  environment: EnvironmentWithKey,
+  tool: string,
+  definition: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return request(
+    `/v1/tools/${encodeURIComponent(tool)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ definition }),
+      headers: env.BROKER_ADMIN_TOKEN
+        ? { "x-tessera-admin": env.BROKER_ADMIN_TOKEN }
+        : {},
+    },
+    environment,
+  );
+}
+
+export function deleteToolPin(
+  environment: EnvironmentWithKey,
+  tool: string,
+): Promise<Record<string, unknown>> {
+  return request(
+    `/v1/tools/${encodeURIComponent(tool)}`,
+    {
+      method: "DELETE",
+      headers: env.BROKER_ADMIN_TOKEN
+        ? { "x-tessera-admin": env.BROKER_ADMIN_TOKEN }
+        : {},
+    },
+    environment,
+  );
+}
+
+export function simulatePolicy(
+  environment: EnvironmentWithKey,
+  policy: unknown,
+  calls: Array<{ tool: string; args?: unknown; agentId?: string; userId?: string }>,
+): Promise<Record<string, unknown>> {
+  return request(
+    "/v1/policies/simulate",
+    {
+      method: "POST",
+      body: JSON.stringify({ policy, calls }),
+    },
+    environment,
+  );
+}
+
 export function appendTransition(
   environment: EnvironmentWithKey,
   body: unknown,

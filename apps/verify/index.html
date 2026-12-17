@@ -190,6 +190,27 @@
           </section>
         </aside>
       </div>
+      <section id="archive-panel" class="panel" style="margin-bottom: 80px;">
+        <div class="panel-head">
+          <div>
+            <p class="eyebrow">Evidence archive</p>
+            <h2>Verify a tenant archive</h2>
+          </div>
+          <span class="mono muted">.tar.gz</span>
+        </div>
+        <p class="lede small">
+          Load a signed Tessera evidence archive. The archive is decompressed and verified entirely
+          in your browser — agent chains, Merkle roots, manifest signatures, key events, checkpoints,
+          and policy snapshots are checked locally. Nothing is uploaded.
+        </p>
+        <div class="editor-tools">
+          <label class="file">
+            <span>Load a .tar.gz archive</span>
+            <input id="archive-file" type="file" accept=".tar.gz,.tgz,application/gzip" />
+          </label>
+        </div>
+        <div id="archive-result" class="result" hidden aria-live="polite"></div>
+      </section>
     </main>
 
     <footer class="footer">

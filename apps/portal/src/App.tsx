@@ -13,6 +13,7 @@ import { EvidencePage } from "./pages/Evidence";
 import { EvidenceDetailPage } from "./pages/EvidenceDetail";
 import { TransitionsPage } from "./pages/Transitions";
 import { IntegrationsPage } from "./pages/Integrations";
+import { ToolsPage } from "./pages/Tools";
 import { InvitePage } from "./pages/Invite";
 import { KeysPage } from "./pages/Keys";
 import { LoginPage } from "./pages/Login";
@@ -195,6 +196,7 @@ export function App() {
             <NavLink to="/actions">Actions</NavLink>
             <NavLink to="/agents">Agents</NavLink>
             <NavLink to="/integrations">Integrations</NavLink>
+            <NavLink to="/tools">Tool registry</NavLink>
             <NavLink to="/evidence">Evidence</NavLink>
             <NavLink to="/approvals">Approvals</NavLink>
             <NavLink to="/reviews">Reviews</NavLink>
@@ -263,6 +265,7 @@ export function App() {
               <Route path="/agents" element={<AgentsPage />} />
               <Route path="/agents/:agentId" element={<AgentDetailPage />} />
               <Route path="/integrations" element={<IntegrationsPage />} />
+              <Route path="/tools" element={<ToolsPage />} />
               <Route path="/evidence" element={<EvidencePage />} />
               <Route path="/evidence/:packId" element={<EvidenceDetailPage />} />
               <Route path="/approvals" element={<ApprovalsPage />} />

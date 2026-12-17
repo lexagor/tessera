@@ -109,3 +109,37 @@ and the explicit "what this pack does not prove" notes.
 A redacted format sample is at
 <https://thetessera.xyz/proof/reviewer-pack-sample.html>. It uses demo/public proof data and is
 not an external acceptance or certification.
+
+## Review room and acceptance
+
+A shared reviewer link opens a review room attached to the pack:
+
+- Reviewers can post questions/comments and workspace members can reply or resolve them.
+- A reviewer can record an acceptance decision (`accepted`, `accepted_with_gaps`, or
+  `changes_requested`) with their name, optional organization/email, and a note.
+- The decision stores the pack summary hash and an acceptance digest so the exact evidence
+  snapshot reviewed is bound to the decision.
+- The reviewer page can verify the signed archive locally in the browser: agent chain linkage,
+  Merkle roots, manifest signatures, key-event ledger, checkpoints, and policy snapshot hashes.
+  Nothing is uploaded during archive verification.
+
+## Automation, legal hold, and version diff
+
+- **Scheduled packs:** `GET/PUT /v1/evidence-schedule` configures a daily/weekly/monthly pack
+  per environment with recipients and an optional Slack webhook. A background worker generates
+  the pack, emails the report link when email is configured, and posts a Slack notification.
+  `POST /v1/evidence-schedule/run` generates one immediately.
+- **WORM / legal hold:** set `EVIDENCE_S3_OBJECT_LOCK_MODE=GOVERNANCE|COMPLIANCE`,
+  `EVIDENCE_S3_OBJECT_LOCK_DAYS`, and optional `EVIDENCE_S3_LEGAL_HOLD=1` on S3-backed
+  deployments. The portal can set/clear pack-level legal-hold metadata; S3 Object Lock headers
+  are included in signed PUT requests.
+- **Pack-to-pack diff:** `GET /v1/evidence-packs/{id}/diff` compares the pack with the previous
+  ready pack in the same environment: readiness/framework deltas, record adds/removes/changes,
+  policy changes, and review/transition/link deltas. The pack detail **Changes since previous**
+  tab renders it.
+- **Checklist sign-off:** reviewer acceptance includes optional per-item checklist sign-off;
+  the signed acceptance records which checklist items were acknowledged alongside the summary
+  hash and acceptance digest.
+- **Archive verification:** the standalone verifier at `verify.thetessera.xyz` accepts `.tar.gz`
+  evidence archives and verifies chains, Merkle roots, manifest signatures, key events,
+  checkpoints, and policy snapshots locally in the browser.

@@ -69,6 +69,18 @@ pub struct AuthorizeRequest {
     pub risk_class: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_purpose: Option<String>,
+    /// API-evaluated risk step-up: force a human approval hold even when the matched policy
+    /// grant does not set `requiresApproval`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_up: Option<StepUpRequirement>,
+}
+
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepUpRequirement {
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize)]
@@ -476,11 +488,20 @@ impl AuthorizeService {
             resource: resource.clone(),
             args: args.clone(),
         };
-        let decision = if self.revocations.is_revoked(tenant, &req.agent_id).await? {
+        let mut decision = if self.revocations.is_revoked(tenant, &req.agent_id).await? {
             crate::policy::PolicyResult::deny("agent revoked", &resource)
         } else {
             evaluate(&policies, &ctx)
         };
+        let policy_requires_approval = decision.approval.is_some();
+        if decision.allow && !policy_requires_approval {
+            if let Some(step_up) = &req.step_up {
+                decision.approval = Some(crate::policy::ApprovalRequirement {
+                    reason: step_up.reason.clone(),
+                    ttl_seconds: step_up.ttl_seconds.unwrap_or(0),
+                });
+            }
+        }
         if decision.allow {
             // Policy-level budgets (narrowing only; global budgets were checked above).
             if let Some((_, per_minute)) = decision
@@ -555,7 +576,7 @@ impl AuthorizeService {
                     "policy changed since approval; re-request the action".into(),
                 ));
             }
-            if decision.approval.is_none() {
+            if decision.approval.is_none() && !hold.step_up {
                 return Err(BrokerError::Denied(
                     "policy no longer requires approval for this action".into(),
                 ));
@@ -577,6 +598,7 @@ impl AuthorizeService {
                     &principal,
                     &agent_meta,
                     &decision,
+                    !policy_requires_approval && req.step_up.is_some(),
                 )
                 .await?;
             crate::metrics::authorize_hold();
@@ -775,6 +797,7 @@ impl AuthorizeService {
         principal: &crate::receipt::PrincipalRef,
         agent_meta: &AgentRef,
         decision: &crate::policy::PolicyResult,
+        step_up: bool,
     ) -> Result<PendingApproval, BrokerError> {
         // A retried request must not fill the approver's queue with duplicates.
         if let Some(existing) = self
@@ -836,6 +859,7 @@ impl AuthorizeService {
             approver: None,
             note: None,
             decision_event_hash: None,
+            step_up,
         };
         // Evidence first: if the ledger is unavailable the hold is refused, not silently
         // created without a signed request event.
@@ -962,7 +986,9 @@ impl AuthorizeService {
                     &hold.args_hash,
                 )
                 .policy_hash;
-                if !current.allow || current.approval.is_none() || current_hash != hold.policy_hash
+                if !current.allow
+                    || (!hold.step_up && current.approval.is_none())
+                    || current_hash != hold.policy_hash
                 {
                     self.invalidate_approval(
                         tenant,

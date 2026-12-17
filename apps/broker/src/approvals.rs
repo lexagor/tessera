@@ -179,6 +179,11 @@ pub struct ApprovalRequest {
     /// `eventHash` of the terminal ledger event (`approved`/`rejected`/`expired`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_event_hash: Option<String>,
+    /// True when the hold was created by API risk step-up rather than a policy grant's
+    /// `requiresApproval` flag. On release the policy must still allow the call, but does
+    /// not need to carry `requiresApproval`.
+    #[serde(default)]
+    pub step_up: bool,
 }
 
 impl ApprovalRequest {
@@ -212,6 +217,7 @@ impl ApprovalRequest {
             requested_scopes: Some(self.requested_scopes.clone()),
             risk_class: self.risk_class.clone(),
             declared_purpose: self.declared_purpose.clone(),
+            step_up: None,
         })
     }
 
@@ -229,6 +235,7 @@ impl ApprovalRequest {
             "policyHash": self.policy_hash,
             "reason": self.reason,
             "expiresAt": self.expires_at,
+            "stepUp": self.step_up,
         })
     }
 }
@@ -506,6 +513,7 @@ mod tests {
             approver: None,
             note: None,
             decision_event_hash: None,
+            step_up: false,
         }
     }
 

@@ -69,6 +69,9 @@ importers:
       '@tanstack/react-query':
         specifier: ^5.62.11
         version: 5.107.1(@types/react@18.3.31)(react@18.3.1)
+      '@tessera-verify/verify':
+        specifier: workspace:^
+        version: link:../../packages/verifier
       '@tessera/ui':
         specifier: workspace:*
         version: link:../../packages/ui
@@ -265,6 +268,15 @@ importers:
         specifier: ^5.6.3
         version: 5.9.3
 
+  packages/cli:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.2
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+
   packages/core-policy:
     devDependencies:
       typescript:
@@ -353,6 +365,19 @@ importers:
       '@types/react':
         specifier: ^18.3.18
         version: 18.3.31
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+
+  packages/vercel-ai:
+    dependencies:
+      '@tessera-verify/receipt-schema':
+        specifier: workspace:*
+        version: link:../receipt-schema
+      '@tessera-verify/sdk-ts':
+        specifier: workspace:*
+        version: link:../sdk-ts
+    devDependencies:
       typescript:
         specifier: ^5.6.3
         version: 5.9.3

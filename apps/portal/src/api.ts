@@ -132,7 +132,7 @@ export function decideApproval(
   actionId: string,
   decision: "approve" | "reject",
   options: { note?: string; environmentId?: string } = {},
-): Promise<{ actionId: string; status: string; receiptId?: string }> {
+): Promise<{ actionId: string; status: string; receiptId?: string; approvals?: number; required?: number }> {
   const query = options.environmentId
     ? `?environmentId=${encodeURIComponent(options.environmentId)}`
     : "";
@@ -193,6 +193,7 @@ export function environmentQuery(environmentId?: string): string {
 export interface AuthConfig {
   devAuth: boolean;
   oidc: boolean;
+  sso?: boolean;
 }
 
 export async function getAuthConfig(): Promise<AuthConfig> {

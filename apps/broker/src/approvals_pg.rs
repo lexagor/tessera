@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS approval_requests (
 );
 CREATE INDEX IF NOT EXISTS approval_requests_pending
     ON approval_requests (tenant, status, created_at DESC);
+ALTER TABLE approval_requests ADD COLUMN IF NOT EXISTS step_up BOOLEAN NOT NULL DEFAULT false;
 "#;
 
 pub struct PostgresApprovals {
@@ -104,6 +105,7 @@ fn to_request(row: &sqlx::postgres::PgRow) -> Result<ApprovalRequest, BrokerErro
             .map_err(|e| BrokerError::Internal(format!("invalid approver: {e}")))?,
         note: row.get("note"),
         decision_event_hash: row.get("decision_event_hash"),
+        step_up: row.get("step_up"),
     })
 }
 
@@ -121,10 +123,10 @@ impl ApprovalStore for PostgresApprovals {
                 tenant, action_id, agent_id, user_id, tool, resource, intent, args, args_hash,
                 intent_hash, requested_scopes, risk_class, declared_purpose, tool_schema_hash,
                 principal, agent_meta, policy_id, policy_version, policy_hash, anomaly_score,
-                ttl_seconds, reason, created_at, expires_at, status
+                ttl_seconds, reason, created_at, expires_at, status, step_up
              ) VALUES (
                 $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
-                $22,$23,$24,$25
+                $22,$23,$24,$25,$26
              )
              ON CONFLICT (tenant, action_id) DO NOTHING",
         )
@@ -153,6 +155,7 @@ impl ApprovalStore for PostgresApprovals {
         .bind(parse_time(&request.created_at)?)
         .bind(parse_time(&request.expires_at)?)
         .bind(request.status.as_str())
+        .bind(request.step_up)
         .execute(&mut *tx)
         .await
         .map_err(map)?;

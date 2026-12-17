@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createSign, generateKeyPairSync } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,9 +35,21 @@ const outcome = JSON.parse(
 const outcomeReceiptId = `0x${"ef".repeat(32)}`;
 const liveActionId = `action_${Date.now()}`;
 
+const revokedTargets: Array<{ target: string; kind: string; reason: string | null; createdAt: string }> = [];
+const workloadKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const workloadJwk = {
+  ...workloadKey.publicKey.export({ format: "jwk" }),
+  kid: "workload-test-key",
+  use: "sig",
+  alg: "RS256",
+};
+const lastAuthorizeBodies: Array<Record<string, any>> = [];
+const mockPolicies = new Set<string>();
+
 const broker = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   const url = new URL(req.url ?? "/", "http://localhost");
   if (url.pathname === "/healthz") return json(res, 200, { status: "ok" });
+  if (url.pathname === "/jwks") return json(res, 200, { keys: [workloadJwk] });
   if (url.pathname === "/v1/verify/domain") {
     return json(res, 200, {
       chainId: fixture.domain.chainId,
@@ -46,6 +59,29 @@ const broker = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     });
   }
   if (url.pathname === "/v1/authorize") {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw || "{}") as Record<string, any>;
+    lastAuthorizeBodies.push(body);
+    if (body.stepUp) {
+      return json(res, 202, {
+        decision: "pending",
+        error: "approval_required",
+        message: "held",
+        approval: {
+          actionId: `act_stepup_${Date.now()}`,
+          status: "pending",
+          tool: body.tool,
+          resource: "stripe:refunds.create",
+          reason: body.stepUp.reason,
+          argsHash: `0x${"ab".repeat(32)}`,
+          policyId: "demo",
+          policyVersion: 1,
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        },
+      });
+    }
     return json(res, 200, {
       decision: "allow",
       reason: "fixture",
@@ -67,6 +103,30 @@ const broker = createServer(async (req: IncomingMessage, res: ServerResponse) =>
       outcomeRecorded: true,
     });
   }
+  if (url.pathname.startsWith("/v1/approvals/") && req.method === "POST") {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw || "{}") as { decision?: string; note?: string };
+    const actionId = url.pathname.split("/").pop() ?? "act_held_1";
+    return json(res, 200, {
+      actionId,
+      status: body.decision === "approve" ? "approved" : "rejected",
+      reason: "decided in test",
+      receiptId: body.decision === "approve" ? fixture.expectedPayloadHash : undefined,
+      ...(body.decision === "approve"
+        ? {
+            authorization: {
+              decision: "allow",
+              reason: "fixture",
+              credential: null,
+              receipt: fixture.receipt,
+              receiptId: fixture.expectedPayloadHash,
+              actionId,
+            },
+          }
+        : {}),
+    });
+  }
   if (url.pathname === "/v1/approvals" && req.method === "GET") {
     return json(res, 200, {
       items: [
@@ -85,6 +145,28 @@ const broker = createServer(async (req: IncomingMessage, res: ServerResponse) =>
         },
       ],
     });
+  }
+  if (url.pathname === "/v1/revoke" && req.method === "POST") {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw || "{}") as { target?: string; kind?: string; reason?: string };
+    const item = {
+      target: String(body.target ?? ""),
+      kind: String(body.kind ?? "agent"),
+      reason: body.reason ?? null,
+      createdAt: new Date().toISOString(),
+    };
+    revokedTargets.push(item);
+    return json(res, 200, { event: { id: "rev_1", ...item }, provider: null, capability: null, grantRevoked: null, credentialRevoked: null });
+  }
+  if (url.pathname === "/v1/revocations" && req.method === "GET") {
+    return json(res, 200, { items: revokedTargets });
+  }
+  if (url.pathname === "/v1/tools" && req.method === "GET") {
+    return json(res, 200, { count: 1, items: [{ tool: "demo.tool", definitionHash: `0x${"aa".repeat(32)}`, definition: { name: "demo.tool" }, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] });
+  }
+  if (url.pathname.startsWith("/v1/tools/")) {
+    return json(res, 200, req.method === "DELETE" ? { deleted: true } : { status: "ok", pin: { tool: url.pathname.split("/").pop(), definitionHash: `0x${"aa".repeat(32)}` } });
   }
   if (url.pathname === "/v1/attestation-endpoints" && req.method === "GET") {
     return json(res, 200, {
@@ -133,8 +215,44 @@ const broker = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   if (url.pathname === "/v1/policies/propose") {
     return json(res, 200, { policy: {}, evidence: [], notes: [] });
   }
+  if (url.pathname === "/v1/policies/simulate" && req.method === "POST") {
+    return json(res, 200, {
+      mode: "enforce",
+      policyHash: `0x${"ab".repeat(32)}`,
+      results: [
+        {
+          index: 0,
+          tool: "stripe.refunds.create",
+          resource: "stripe:refunds.create",
+          decision: "allow",
+          allow: true,
+          wouldDeny: false,
+          requiresApproval: false,
+          reason: "grant matched",
+          strictReason: "grant matched",
+          policyId: "refunds",
+          policyVersion: 2,
+          policyHash: `0x${"ab".repeat(32)}`,
+          mode: "enforce",
+        },
+      ],
+    });
+  }
   if (url.pathname.startsWith("/v1/policies/")) {
-    return json(res, 200, { id: url.pathname.split("/").pop(), version: 1 });
+    const policyId = decodeURIComponent(url.pathname.split("/").pop() ?? "");
+    if (req.method === "PUT") {
+      mockPolicies.add(policyId);
+      return json(res, 200, { id: policyId, version: 1 });
+    }
+    if (req.method === "DELETE") {
+      mockPolicies.delete(policyId);
+      return json(res, 200, { deleted: true });
+    }
+    if (req.method === "GET") {
+      if (mockPolicies.has(policyId)) return json(res, 200, { id: policyId, version: 1 });
+      return json(res, 404, { error: "policy not found" });
+    }
+    return json(res, 200, { id: policyId, version: 1 });
   }
   if (url.pathname === "/v1/transitions" && req.method === "POST") {
     return json(res, 201, {
@@ -199,6 +317,9 @@ process.env.CONTROL_PLANE_ENC_KEY = "11".repeat(32);
 process.env.AGENT_RECEIPT_ED25519_KEY = `0x${"42".repeat(32)}`;
 process.env.AGENT_RECEIPT_ISSUER_DID = "did:web:api.test";
 process.env.EVIDENCE_DIR = evidenceDir;
+process.env.ALLOW_PRIVATE_WEBHOOKS = "1";
+process.env.SLACK_SIGNING_SECRET = "test-slack-signing-secret";
+process.env.TEAMS_ACTION_SECRET = "test-teams-action-secret";
 
 const canRun = Boolean(databaseUrl);
 
@@ -576,6 +697,171 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   assert.ok(notificationItems.some((item) => item.id === "integrations-attention"));
   assert.ok(notificationItems.some((item) => item.id === "approvals-pending"));
 
+  const defaultSettings = await app.request(`/v1/approval-settings?environmentId=${environment.id}`, { headers: auth });
+  assert.equal(defaultSettings.status, 200);
+  assert.equal(((await defaultSettings.json()) as { reminderMinutes: number }).reminderMinutes, 3);
+  const savedSettings = await app.request(`/v1/approval-settings?environmentId=${environment.id}`, {
+    method: "PUT",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({
+      enabled: true,
+      reminderMinutes: 1,
+      escalateMinutes: 2,
+      notifyOnRequest: true,
+      escalationRecipients: ["oncall@example.com"],
+    }),
+  });
+  assert.equal(savedSettings.status, 200);
+  assert.deepEqual(
+    ((await savedSettings.json()) as { escalationRecipients: string[] }).escalationRecipients,
+    ["oncall@example.com"],
+  );
+  const invalidSettings = await app.request(`/v1/approval-settings?environmentId=${environment.id}`, {
+    method: "PUT",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({
+      enabled: true,
+      reminderMinutes: 10,
+      escalateMinutes: 2,
+      notifyOnRequest: true,
+      escalationRecipients: [],
+    }),
+  });
+  assert.equal(invalidSettings.status, 400);
+  const approvalsModule = await import("../src/approvals.js");
+  const escalation = await approvalsModule.runApprovalEscalations({
+    orgId: meBody.org.id,
+    environmentId: environment.id,
+    now: new Date(Date.now() + 3 * 60_000),
+  });
+  assert.equal(escalation.created.length, 1);
+  assert.equal(escalation.created[0]?.level, "escalated");
+  assert.ok(escalation.created[0]?.recipients.includes("oncall@example.com"));
+  const approvalEvents = await app.request(`/v1/approval-events?environmentId=${environment.id}`, { headers: auth });
+  assert.equal(approvalEvents.status, 200);
+  assert.ok(
+    ((await approvalEvents.json()) as { items: Array<{ level: string }> }).items.some(
+      (event) => event.level === "escalated",
+    ),
+  );
+  assert.equal(
+    (await app.request(`/v1/approvals/run-escalation?environmentId=${environment.id}`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: "{}",
+    })).status,
+    200,
+  );
+
+  const toolsList = await app.request(`/v1/tools?environmentId=${environment.id}`, { headers: auth });
+  assert.equal(toolsList.status, 200);
+  assert.equal(((await toolsList.json()) as { count: number }).count, 1);
+  const pinTool = await app.request(`/v1/tools/demo.tool?environmentId=${environment.id}`, {
+    method: "PUT",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ definition: { name: "demo.tool", description: "Demo" } }),
+  });
+  assert.equal(pinTool.status, 200);
+  assert.equal((await app.request(`/v1/tools/demo.tool?environmentId=${environment.id}`, { method: "DELETE", headers: auth })).status, 200);
+
+  const workloadCreated = await app.request(`/v1/workload-identities?environmentId=${environment.id}`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "ci-runner",
+      agentId: "billing-agent",
+      issuer: "https://token.actions.githubusercontent.com",
+      subject: "repo:acme/agent:ref:refs/heads/main",
+      expiresInDays: 30,
+    }),
+  });
+  assert.equal(workloadCreated.status, 201);
+  const workload = (await workloadCreated.json()) as { id: string; token: string };
+  assert.ok(workload.token.startsWith("wt_"));
+  const workloadAuthorize = await app.request("/v1/authorize", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-tessera-workload-token": workload.token },
+    body: JSON.stringify({
+      agentId: "billing-agent",
+      userId: "ignored-by-workload",
+      tool: "stripe.refunds.create",
+      intent: "refund",
+      args: { charge: "ch_1" },
+    }),
+  });
+  assert.equal(workloadAuthorize.status, 200);
+  const wrongAgentAuthorize = await app.request("/v1/authorize", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-tessera-workload-token": workload.token },
+    body: JSON.stringify({
+      agentId: "other-agent",
+      userId: "user_1",
+      tool: "stripe.refunds.create",
+      intent: "refund",
+      args: { charge: "ch_1" },
+    }),
+  });
+  assert.equal(wrongAgentAuthorize.status, 403);
+  const wrongAgentRecord = await app.request("/v1/record", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-tessera-workload-token": workload.token },
+    body: JSON.stringify({
+      agentId: "other-agent",
+      receiptId: fixture.expectedPayloadHash,
+      resultHash: `0x${"12".repeat(32)}`,
+    }),
+  });
+  assert.equal(wrongAgentRecord.status, 403);
+  await db()`UPDATE actions SET agent_id = 'other-agent' WHERE action_id = ${liveActionId}`;
+  const wrongAgentProxy = await app.request("/v1/proxy", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-tessera-workload-token": workload.token },
+    body: JSON.stringify({
+      grantId: "grant_fixture",
+      argsHash: `0x${"ab".repeat(32)}`,
+      method: "POST",
+      path: "/v1/refunds",
+    }),
+  });
+  assert.equal(wrongAgentProxy.status, 403);
+  await db()`UPDATE actions SET agent_id = 'billing-agent' WHERE action_id = ${liveActionId}`;
+  assert.equal(
+    (await app.request(`/v1/workload-identities/${workload.id}?environmentId=${environment.id}`, { method: "DELETE", headers: auth })).status,
+    200,
+  );
+  const revokedWorkloadAuthorize = await app.request("/v1/authorize", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-tessera-workload-token": workload.token },
+    body: JSON.stringify({
+      agentId: "billing-agent",
+      userId: "user_1",
+      tool: "stripe.refunds.create",
+      intent: "refund",
+      args: { charge: "ch_1" },
+    }),
+  });
+  assert.equal(revokedWorkloadAuthorize.status, 401);
+
+  const badRevoke = await app.request(`/v1/agents/billing-agent/revoke?environmentId=${environment.id}`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ confirm: "wrong-agent", reason: "test" }),
+  });
+  assert.equal(badRevoke.status, 400);
+  const killSwitch = await app.request(`/v1/agents/billing-agent/revoke?environmentId=${environment.id}`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ confirm: "billing-agent", reason: "compromised key" }),
+  });
+  assert.equal(killSwitch.status, 200);
+  const revocations = await app.request(`/v1/revocations?environmentId=${environment.id}`, { headers: auth });
+  assert.equal(revocations.status, 200);
+  assert.ok(
+    ((await revocations.json()) as { items: Array<{ target: string; kind: string }> }).items.some(
+      (item) => item.target === "billing-agent" && item.kind === "agent",
+    ),
+  );
+
   // Provider attestations: the secret goes to the broker and never comes back.
   const endpoints = await app.request(`/v1/attestation-endpoints?environmentId=${environment.id}`, {
     headers: auth,
@@ -629,8 +915,80 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   assert.equal(policy.status, 200);
   assert.equal((await app.request("/v1/policies", { headers: auth })).status, 200);
   assert.equal((await app.request("/v1/policies/test-policy", { headers: auth })).status, 200);
+  const directUpdate = await app.request("/v1/policies/test-policy", {
+    method: "PUT",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ allow: ["stripe:refunds.create"] }),
+  });
+  assert.equal(directUpdate.status, 409);
   assert.equal((await app.request("/v1/policies/test-policy", { method: "DELETE", headers: auth })).status, 200);
   assert.equal((await app.request("/v1/policies/propose", { headers: auth })).status, 200);
+
+  const draftPolicy = {
+    id: "refunds",
+    version: 2,
+    name: "Refunds under $500",
+    mode: "enforce",
+    fail_open: false,
+    grants: [{ resource: "stripe:refunds.create", constraints: [{ type: "max_number", field: "amount", value: 500 }] }],
+  };
+  const simulated = await app.request(`/v1/policies/simulate?environmentId=${environment.id}`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ policy: draftPolicy, calls: [{ tool: "stripe.refunds.create", args: { amount: 4200 } }] }),
+  });
+  assert.equal(simulated.status, 200);
+  assert.equal(((await simulated.json()) as { results: Array<{ decision: string }> }).results[0]?.decision, "allow");
+  const impact = await app.request(`/v1/policies/impact?environmentId=${environment.id}`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ policy: draftPolicy }),
+  });
+  assert.equal(impact.status, 200);
+  const impactBody = (await impact.json()) as {
+    diff: { grantsModified: number };
+    impact: { totalActions: number; matched: number };
+  };
+  assert.equal(impactBody.impact.totalActions, 1);
+  assert.equal(impactBody.impact.matched, 1);
+
+  const changeRequested = await app.request(`/v1/policy-changes?environmentId=${environment.id}`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ policy: draftPolicy, note: "Raise refund limit" }),
+  });
+  assert.equal(changeRequested.status, 201);
+  const changeBody = (await changeRequested.json()) as { id: string; status: string };
+  assert.equal(changeBody.status, "pending");
+  const selfApprove = await app.request(
+    `/v1/policy-changes/${changeBody.id}/approve?environmentId=${environment.id}`,
+    { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: "{}" },
+  );
+  assert.equal(selfApprove.status, 403);
+  const secondUser = await authModule.findOrCreateUser({
+    email: `approver-${Date.now()}@example.com`,
+    name: "Second Approver",
+  });
+  await db()`INSERT INTO memberships (org_id, user_id, role) VALUES (${meBody.org.id}, ${secondUser.id}, 'admin')`;
+  const secondSession = await authModule.createSession(secondUser.id, meBody.org.id);
+  const auth2 = { cookie: `tessera_session=${secondSession.token}` };
+  const approved = await app.request(
+    `/v1/policy-changes/${changeBody.id}/approve?environmentId=${environment.id}`,
+    {
+      method: "POST",
+      headers: { ...auth2, "content-type": "application/json" },
+      body: JSON.stringify({ note: "Looks good" }),
+    },
+  );
+  assert.equal(approved.status, 200);
+  assert.equal(((await approved.json()) as { status: string; applied: boolean }).applied, true);
+  const changes = await app.request(`/v1/policy-changes?environmentId=${environment.id}`, { headers: auth });
+  assert.equal(changes.status, 200);
+  assert.ok(
+    ((await changes.json()) as { items: Array<{ id: string; status: string }> }).items.some(
+      (item) => item.id === changeBody.id && item.status === "approved",
+    ),
+  );
 
   assert.equal((await app.request("/v1/evidence/readiness", { headers: auth })).status, 200);
   assert.equal(
@@ -686,11 +1044,288 @@ test("control plane routes: auth, actions, evidence, billing, webhooks", { skip:
   assert.equal((await app.request(`/v1/public/evidence/${shareToken}`)).status, 200);
   assert.equal((await app.request(`/v1/public/evidence/${shareToken}/download`)).status, 200);
   assert.equal((await app.request(`/v1/public/evidence/${shareToken}/report`)).status, 200);
+  const publicComment = await app.request(`/v1/public/evidence/${shareToken}/comments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ authorName: "External Reviewer", body: "Can you clarify the policy window?" }),
+  });
+  assert.equal(publicComment.status, 201);
+  const publicCommentBody = (await publicComment.json()) as { id: string };
+  const acceptance = await app.request(`/v1/public/evidence/${shareToken}/acceptance`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      decision: "accepted_with_gaps",
+      reviewerName: "External Reviewer",
+      reviewerOrganization: "Acme Security",
+      note: "One optional anchor gap noted.",
+    }),
+  });
+  assert.equal(acceptance.status, 201);
+  const acceptanceBody = (await acceptance.json()) as { acceptanceDigest: string; summaryHash: string };
+  assert.match(acceptanceBody.acceptanceDigest, /^[0-9a-f]{64}$/);
+  assert.match(acceptanceBody.summaryHash, /^[0-9a-f]{64}$/);
+  const publicRoom = await app.request(`/v1/public/evidence/${shareToken}`);
+  const publicRoomBody = (await publicRoom.json()) as {
+    reviewRoom: { comments: unknown[]; acceptance: { decision: string } };
+  };
+  assert.equal(publicRoomBody.reviewRoom.comments.length, 1);
+  assert.equal(publicRoomBody.reviewRoom.acceptance.decision, "accepted_with_gaps");
+  const memberReply = await app.request(`/v1/evidence-packs/${packBody.id}/comments`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ body: "The window covers the full review period." }),
+  });
+  assert.equal(memberReply.status, 201);
+  const resolved = await app.request(
+    `/v1/evidence-packs/${packBody.id}/comments/${publicCommentBody.id}/resolve`,
+    { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: "{}" },
+  );
+  assert.equal(resolved.status, 200);
+  assert.ok(((await resolved.json()) as { resolvedAt: string | null }).resolvedAt);
   assert.equal(
     (await app.request(`/v1/evidence-packs/${packBody.id}/share`, { method: "DELETE", headers: auth })).status,
     200,
   );
   assert.equal((await app.request(`/v1/public/evidence/${shareToken}`)).status, 404);
+
+  // Residual fixes: tool metadata, environment freeze, SSO, SCIM role propagation,
+  // audit export queue, risk step-up, signed approval links, and workload federation.
+  const metadataSave = await app.request(`/v1/tool-metadata/stripe.refunds.create?environmentId=${environment.id}`, {
+    method: "PUT",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ riskLevel: "high", policyId: "refunds", redactionFields: ["card.number"], notes: "test" }),
+  });
+  assert.equal(metadataSave.status, 200);
+  const metadataList = await app.request(`/v1/tool-metadata?environmentId=${environment.id}`, { headers: auth });
+  assert.equal(metadataList.status, 200);
+  assert.ok(((await metadataList.json()) as { items: Array<{ tool: string; riskLevel: string }> }).items.some((item) => item.tool === "stripe.refunds.create" && item.riskLevel === "high"));
+
+  const freezeOn = await app.request(`/v1/environments/${environment.id}/freeze`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ reason: "test incident" }),
+  });
+  assert.equal(freezeOn.status, 200);
+  const frozenAuthorize = await app.request("/v1/authorize", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": key.key },
+    body: JSON.stringify({ agentId: "billing-agent", userId: "user_1", tool: "stripe.refunds.create", intent: "refund", args: { amount: 1 } }),
+  });
+  assert.equal(frozenAuthorize.status, 423);
+  const freezeOff = await app.request(`/v1/environments/${environment.id}/thaw`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(freezeOff.status, 200);
+
+  const ssoSave = await app.request("/v1/sso", {
+    method: "PUT",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({
+      issuer: "https://idp.example.com",
+      clientId: "client-123",
+      clientSecret: "super-secret-client-secret",
+      redirectUri: "https://app.example.com/auth/callback",
+      allowedDomains: ["example.com"],
+      allowedEmails: ["owner@example.com"],
+    }),
+  });
+  assert.equal(ssoSave.status, 200);
+  const ssoView = (await ssoSave.json()) as Record<string, unknown>;
+  assert.equal(ssoView.configured, true);
+  assert.equal(ssoView.hasClientSecret, true);
+  assert.equal("clientSecret" in ssoView, false);
+  const ssoDiscover = await app.request("/auth/sso/discover?email=someone@example.com");
+  assert.equal(ssoDiscover.status, 200);
+  assert.equal(((await ssoDiscover.json()) as { sso: boolean }).sso, true);
+  assert.equal((await app.request("/v1/sso", { method: "DELETE", headers: auth })).status, 200);
+
+  const groupId = crypto.randomUUID();
+  await db()`
+    INSERT INTO scim_groups (id, org_id, display_name, role, members)
+    VALUES (${groupId}, ${meBody.org.id}, 'Retro Group', 'admin', ${db().json([secondUser.id] as never)})
+  `;
+  await db()`UPDATE memberships SET role = 'admin' WHERE org_id = ${meBody.org.id} AND user_id = ${secondUser.id}`;
+  const groupPatch = await app.request(`/v1/scim-groups/${groupId}`, {
+    method: "PATCH",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ role: "viewer" }),
+  });
+  assert.equal(groupPatch.status, 200);
+  const roleRow = await db()`SELECT role FROM memberships WHERE org_id = ${meBody.org.id} AND user_id = ${secondUser.id}`;
+  assert.equal(roleRow[0]?.role, "viewer");
+  await db()`UPDATE memberships SET role = 'admin' WHERE org_id = ${meBody.org.id} AND user_id = ${secondUser.id}`;
+  await db()`DELETE FROM scim_groups WHERE id = ${groupId}`;
+
+  const exportTarget = await app.request("/v1/audit-exports", {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({ name: "SIEM", kind: "otlp_http", endpoint: "https://audit.invalid/v1/logs" }),
+  });
+  assert.equal(exportTarget.status, 201);
+  const exportTargetBody = (await exportTarget.json()) as { id: string };
+  await db()`
+    INSERT INTO audit_log (id, org_id, actor_user_id, actor_type, action, target, details)
+    VALUES (${crypto.randomUUID()}, ${meBody.org.id}, NULL, 'user', 'test.audit_export', NULL, '{}'::jsonb)
+  `;
+  const { exportAuditEvent, processAuditExportDeliveries } = await import("../src/audit-export.js");
+  const eventId = crypto.randomUUID();
+  await exportAuditEvent(meBody.org.id, {
+    id: eventId,
+    action: "test.audit_export",
+    target: null,
+    actorType: "user",
+    details: {},
+    createdAt: new Date().toISOString(),
+  });
+  await processAuditExportDeliveries({ orgId: meBody.org.id, auditEventId: eventId });
+  const deliveryList = await app.request("/v1/audit-exports/deliveries", { headers: auth });
+  assert.equal(deliveryList.status, 200);
+  const deliveryBody = (await deliveryList.json()) as {
+    summary: Record<string, number>;
+    items: Array<{ auditEventId: string; status: string; attempts: number; lastError: string | null }>;
+  };
+  const delivery = deliveryBody.items.find((item) => item.auditEventId === eventId);
+  assert.ok(delivery);
+  assert.equal(delivery?.status, "pending");
+  assert.ok((delivery?.attempts ?? 0) >= 1);
+  assert.ok(delivery?.lastError);
+  assert.equal((await app.request("/v1/audit-exports/deliveries/retry", { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: "{}" })).status, 200);
+  assert.equal((await app.request(`/v1/audit-exports/${exportTargetBody.id}`, { method: "DELETE", headers: auth })).status, 200);
+
+  const stepUpSettings = await app.request(`/v1/approval-settings?environmentId=${environment.id}`, {
+    method: "PUT",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({
+      enabled: true,
+      reminderMinutes: 1,
+      escalateMinutes: 2,
+      notifyOnRequest: true,
+      escalationRecipients: [],
+      approvalQuorum: 1,
+      riskStepUpEnabled: true,
+      stepUpRiskLevel: "high",
+      stepUpNewTool: true,
+    }),
+  });
+  assert.equal(stepUpSettings.status, 200);
+  lastAuthorizeBodies.length = 0;
+  const stepUpAuthorize = await app.request("/v1/authorize", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": key.key },
+    body: JSON.stringify({ agentId: "stepup-agent", userId: "user_1", tool: "stripe.refunds.create", intent: "refund", args: { amount: 1 } }),
+  });
+  assert.equal(stepUpAuthorize.status, 202);
+  assert.equal(((await stepUpAuthorize.json()) as { decision: string }).decision, "pending");
+  assert.ok(lastAuthorizeBodies.some((body) => Boolean(body.stepUp)));
+  await app.request(`/v1/approval-settings?environmentId=${environment.id}`, {
+    method: "PUT",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({
+      enabled: true,
+      reminderMinutes: 1,
+      escalateMinutes: 2,
+      notifyOnRequest: true,
+      escalationRecipients: [],
+      approvalQuorum: 1,
+      riskStepUpEnabled: false,
+    }),
+  });
+
+  const { createApprovalActionToken } = await import("../src/approval-actions.js");
+  const signedToken = createApprovalActionToken({
+    orgId: meBody.org.id,
+    environmentId: environment.id,
+    actionId: "act_held_1",
+    decision: "approve",
+    email: secondUser.email,
+  });
+  const confirmPage = await app.request(`/v1/approvals/action/${signedToken}`);
+  assert.equal(confirmPage.status, 200);
+  assert.match(confirmPage.headers.get("content-type") ?? "", /text\/html/);
+  const signedPost = await app.request(`/v1/approvals/action/${signedToken}`, {
+    method: "POST",
+    headers: { accept: "application/json" },
+  });
+  assert.equal(signedPost.status, 200);
+  assert.equal(((await signedPost.json()) as { status: string }).status, "approved");
+  const anonymousToken = createApprovalActionToken({
+    orgId: meBody.org.id,
+    environmentId: environment.id,
+    actionId: "act_held_1",
+    decision: "approve",
+  });
+  const anonymousPost = await app.request(`/v1/approvals/action/${anonymousToken}`, {
+    method: "POST",
+    headers: { accept: "application/json" },
+  });
+  assert.equal(anonymousPost.status, 403);
+  const slackBad = await app.request("/v1/integrations/slack/interactions", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-slack-request-timestamp": String(Math.floor(Date.now() / 1000)), "x-slack-signature": "v0=bad" },
+    body: "{}",
+  });
+  assert.equal(slackBad.status, 401);
+
+  const workloadIssuer = "https://issuer.example";
+  const workloadSubject = `spiffe://cluster.local/ns/agents/sa/exchange-${Date.now()}`;
+  const workloadCreate = await app.request(`/v1/workload-identities?environmentId=${environment.id}`, {
+    method: "POST",
+    headers: { ...auth, "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "spiffe-exchange",
+      agentId: "spiffe-agent",
+      issuer: workloadIssuer,
+      subject: workloadSubject,
+      kind: "spiffe",
+      jwksUrl: `http://127.0.0.1:${brokerPort}/jwks`,
+      audience: "tessera",
+      tokenTtlSeconds: 600,
+    }),
+  });
+  assert.equal(workloadCreate.status, 201);
+  const workloadCreatedBody = (await workloadCreate.json()) as { id: string };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "workload-test-key" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    iss: workloadIssuer,
+    sub: workloadSubject,
+    aud: "tessera",
+    iat: nowSec,
+    exp: nowSec + 300,
+  })).toString("base64url");
+  const signer = createSign("RSA-SHA256");
+  signer.update(`${header}.${payload}`);
+  const jwt = `${header}.${payload}.${signer.sign(workloadKey.privateKey).toString("base64url")}`;
+  const exchanged = await app.request("/v1/workload-identities/exchange", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: jwt, identityId: workloadCreatedBody.id }),
+  });
+  assert.equal(exchanged.status, 201);
+  const exchangedBody = (await exchanged.json()) as { token: string; expiresAt: string };
+  assert.ok(exchangedBody.token.startsWith("wt_"));
+  const exchangedAuthorize = await app.request("/v1/authorize", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-tessera-workload-token": exchangedBody.token },
+    body: JSON.stringify({ agentId: "spiffe-agent", userId: "ignored", tool: "stripe.refunds.create", intent: "refund", args: { amount: 1 } }),
+  });
+  assert.equal(exchangedAuthorize.status, 200);
+  assert.equal((await app.request(`/v1/workload-identities/${workloadCreatedBody.id}?environmentId=${environment.id}`, { method: "DELETE", headers: auth })).status, 200);
+  const revokedExchanged = await app.request("/v1/authorize", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-tessera-workload-token": exchangedBody.token },
+    body: JSON.stringify({ agentId: "spiffe-agent", userId: "ignored", tool: "stripe.refunds.create", intent: "refund", args: { amount: 1 } }),
+  });
+  assert.equal(revokedExchanged.status, 401);
+
+  const { redactRequestPath } = await import("../src/index.js");
+  assert.equal(
+    redactRequestPath("/v1/approvals/action/secret-token"),
+    "/v1/approvals/action/:token",
+  );
 
   const billing = await app.request("/v1/billing", { headers: auth });
   assert.equal(billing.status, 200);

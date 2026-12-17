@@ -132,6 +132,37 @@ export interface EvidencePack {
   reportUrl: string;
 }
 
+
+export interface ReviewComment {
+  id: string;
+  authorKind: "reviewer" | "member";
+  authorName: string | null;
+  authorEmail?: string | null;
+  body: string;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface ReviewAcceptance {
+  id: string;
+  decision: "accepted" | "accepted_with_gaps" | "changes_requested";
+  reviewerName: string;
+  reviewerEmail?: string | null;
+  reviewerOrganization: string | null;
+  note: string | null;
+  summaryHash: string;
+  acceptanceDigest: string;
+  checklist?: Array<{ id: string; label: string; checked: boolean }>;
+  createdAt: string;
+}
+
+export interface EvidenceReviewRoom {
+  summaryHash: string;
+  comments: ReviewComment[];
+  acceptances: ReviewAcceptance[];
+  acceptance: ReviewAcceptance | null;
+}
+
 export interface SharedEvidencePack {
   pack: {
     id: string;
@@ -146,6 +177,7 @@ export interface SharedEvidencePack {
   reportUrl: string;
   verifyUrl: string;
   securityContact: string;
+  reviewRoom?: EvidenceReviewRoom | null;
 }
 
 export function isEvidenceSummary(value: unknown): value is EvidenceSummary {

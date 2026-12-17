@@ -1,9 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, environmentQuery } from "../api";
 import { useWorkspace } from "../App";
 import {
   Badge,
+  Button,
   Card,
   EmptyState,
   ErrorBanner,
@@ -35,7 +37,29 @@ interface TransitionEvent {
 }
 
 export function TransitionsPage() {
-  const { environmentId } = useWorkspace();
+  const { environmentId, me } = useWorkspace();
+  const queryClient = useQueryClient();
+  const canManage = me.role === "owner" || me.role === "admin";
+  const [drillNotice, setDrillNotice] = useState<string | null>(null);
+  const drills = useQuery({
+    queryKey: ["revocation-drills", environmentId],
+    queryFn: () =>
+      api<{ items: Array<{ id: string; target: string; status: string; reportDigest: string; createdAt: string; report: { checks: Array<{ name: string; ok: boolean }> } }> }>(
+        `/v1/revocation-drills${environmentQuery(environmentId)}`,
+      ),
+    enabled: Boolean(environmentId),
+  });
+  const runDrill = useMutation({
+    mutationFn: () =>
+      api<{ id: string; status: string; reportDigest: string }>(
+        `/v1/revocation-drills${environmentQuery(environmentId)}`,
+        { method: "POST", body: "{}" },
+      ),
+    onSuccess: async (result) => {
+      setDrillNotice(`Revocation drill ${result.status}. Signed report digest ${shortHash(result.reportDigest, 16)}.`);
+      await queryClient.invalidateQueries({ queryKey: ["revocation-drills"] });
+    },
+  });
   const query = useQuery({
     queryKey: ["transitions", environmentId],
     queryFn: () =>
@@ -52,15 +76,23 @@ export function TransitionsPage() {
         title="Authority transitions"
         subtitle="Signed, hash-linked revocations, rotations, and scope changes."
         actions={
-          query.isLoading
+          <>
+          {canManage ? (
+            <Button variant="danger" onClick={() => runDrill.mutate()} disabled={runDrill.isPending || !environmentId}>
+              {runDrill.isPending ? "Running drill…" : "Run revocation drill"}
+            </Button>
+          ) : null}
+          {query.isLoading
             ? null
             : query.isError
               ? <Badge tone="bad">ledger unavailable</Badge>
               : query.data?.verified === true
                 ? <Badge tone="ok">ledger verified</Badge>
-                : <Badge tone="bad">ledger invalid</Badge>
+                : <Badge tone="bad">ledger invalid</Badge>}
+          </>
         }
       />
+      {drillNotice ? <div className="tf-notice ok" role="status"><span>{drillNotice}</span></div> : null}
       <ErrorBanner
         message={
           query.isError
@@ -111,6 +143,29 @@ export function TransitionsPage() {
           </EmptyState>
         )}
       </Card>
+
+      {drills.data?.items.length ? (
+        <Card style={{ marginTop: 16 }}>
+          <div className="tf-kpi-label">Revocation drills</div>
+          <h2 style={{ margin: "6px 0 10px", fontSize: 18 }}>Signed kill-switch drills</h2>
+          <div className="tf-list">
+            {drills.data.items.slice(0, 5).map((drill) => (
+              <div className="tf-list-row" key={drill.id}>
+                <div>
+                  <div className="tf-mono">{drill.target}</div>
+                  <div className="tf-muted" style={{ fontSize: 11 }}>
+                    {drill.report.checks.map((check) => `${check.name}: ${check.ok ? "ok" : "failed"}`).join(" · ")}
+                  </div>
+                </div>
+                <div className="tf-actions">
+                  <Badge tone={drill.status === "passed" ? "ok" : "bad"}>{drill.status}</Badge>
+                  <span className="tf-mono tf-muted" style={{ fontSize: 10 }}>{shortHash(drill.reportDigest, 12)}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : null}
     </>
   );
 }

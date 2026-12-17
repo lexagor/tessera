@@ -221,3 +221,86 @@ export async function safeWebhookPost(input: {
     request.end(input.body);
   });
 }
+
+/** GET JSON from an external URL with the same SSRF/redirect/size protections as webhooks. */
+export async function safeGetJson(
+  rawUrl: string,
+  timeoutMs = 8_000,
+): Promise<unknown> {
+  const url = new URL(rawUrl);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("URL must use http or https");
+  }
+  if (isProduction && url.protocol !== "https:") {
+    throw new Error("URL must use https in production");
+  }
+  if (url.username || url.password) throw new Error("URL must not contain credentials");
+  if (!env.ALLOW_PRIVATE_WEBHOOKS && isPrivateHostname(url.hostname)) {
+    throw new Error("Private hosts are not allowed");
+  }
+  const target = await pinnedAddress(url);
+  const transport = url.protocol === "https:" ? https : http;
+  return await new Promise<unknown>((resolve, reject) => {
+    let settled = false;
+    const finish = (error: Error | null, value?: unknown) => {
+      if (settled) return;
+      settled = true;
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const request = transport.request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || undefined,
+        path: `${url.pathname}${url.search}`,
+        method: "GET",
+        headers: { accept: "application/json", host: url.host },
+        timeout: timeoutMs,
+        servername: url.protocol === "https:" ? url.hostname : undefined,
+        lookup: ((_hostname: string, options: { all?: boolean }, callback: Function) => {
+          if (options.all) {
+            callback(null, [{ address: target.address, family: target.family }]);
+          } else {
+            callback(null, target.address, target.family);
+          }
+        }) as never,
+      },
+      (response) => {
+        const status = response.statusCode ?? 0;
+        if (status >= 300 && status < 400) {
+          response.resume();
+          finish(new Error("Redirects are not allowed"));
+          return;
+        }
+        if (status < 200 || status >= 300) {
+          response.resume();
+          finish(new Error(`Endpoint returned ${status}`));
+          return;
+        }
+        let bytes = 0;
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > 256 * 1024) {
+            response.destroy();
+            finish(new Error("Response exceeded the size limit"));
+          } else {
+            chunks.push(chunk);
+          }
+        });
+        response.on("end", () => {
+          try {
+            finish(null, JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          } catch {
+            finish(new Error("Endpoint returned invalid JSON"));
+          }
+        });
+        response.on("error", (error) => finish(error));
+      },
+    );
+    request.on("timeout", () => request.destroy(new Error("Request timed out")));
+    request.on("error", (error) => finish(error));
+    request.end();
+  });
+}

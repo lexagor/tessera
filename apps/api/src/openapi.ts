@@ -93,6 +93,23 @@ export const openapi = {
     "/v1/webhooks/stripe": { post: { summary: "Stripe billing webhook" } },
     "/v1/policies": { get: { summary: "List policies" } },
     "/v1/policies/propose": { get: { summary: "Propose a policy from traffic" } },
+    "/v1/policies/simulate": { post: { summary: "Simulate a draft policy against sample calls" } },
+    "/v1/policies/impact": { post: { summary: "Preview resource-level impact against recent actions" } },
+    "/v1/policy-changes": {
+      get: { summary: "List policy change requests" },
+      post: { summary: "Request a policy change for second-approver review" },
+    },
+    "/v1/policy-changes/{id}/approve": { post: { summary: "Approve and apply a pending policy change" } },
+    "/v1/policy-changes/{id}/reject": { post: { summary: "Reject a pending policy change" } },
+    "/v1/policy-changes/{id}/cancel": { post: { summary: "Cancel a pending policy change request" } },
+    "/v1/policies/{id}/rollback": { post: { summary: "Roll back a policy to the previous approved version" } },
+    "/v1/policy-drift": { get: { summary: "Shadow-mode policy drift against observed traffic" } },
+    "/v1/policy-fixtures": {
+      get: { summary: "List saved policy test fixtures" },
+      post: { summary: "Save a policy test fixture" },
+    },
+    "/v1/policy-fixtures/{id}": { delete: { summary: "Delete a policy test fixture" } },
+    "/v1/policy-fixtures/{id}/run": { post: { summary: "Run a saved policy test fixture against the simulator" } },
     "/v1/policies/{id}": {
       get: { summary: "Read a policy" },
       put: { summary: "Upsert a policy version" },
@@ -108,13 +125,24 @@ export const openapi = {
     "/v1/evidence-packs/{id}": { get: { summary: "Evidence pack detail and reviewer summary" } },
     "/v1/evidence-packs/{id}/download": { get: { summary: "Download an evidence pack" } },
     "/v1/evidence-packs/{id}/report": { get: { summary: "Download the reviewer report" } },
+    "/v1/evidence-packs/{id}/diff": { get: { summary: "Diff this evidence pack against the previous pack" } },
+    "/v1/evidence-packs/{id}/legal-hold": { post: { summary: "Set or clear legal hold metadata on an evidence pack" } },
+    "/v1/evidence-schedule": {
+      get: { summary: "Scheduled evidence pack settings" },
+      put: { summary: "Update scheduled evidence pack settings" },
+    },
+    "/v1/evidence-schedule/run": { post: { summary: "Generate a scheduled evidence pack now" } },
     "/v1/evidence-packs/{id}/share": {
       post: { summary: "Create a bearer reviewer link" },
       delete: { summary: "Revoke the reviewer link" },
     },
+    "/v1/evidence-packs/{id}/comments": { post: { summary: "Reply in an evidence pack review room" } },
+    "/v1/evidence-packs/{id}/comments/{commentId}/resolve": { post: { summary: "Resolve a review-room comment" } },
     "/v1/public/evidence/{token}": {
-      get: { summary: "Public evidence pack summary (no session)" },
+      get: { summary: "Public evidence pack summary, review room, and acceptance state (no session)" },
     },
+    "/v1/public/evidence/{token}/comments": { post: { summary: "Post a reviewer question or comment" } },
+    "/v1/public/evidence/{token}/acceptance": { post: { summary: "Record a reviewer acceptance decision" } },
     "/v1/public/evidence/{token}/download": {
       get: { summary: "Public evidence archive download" },
     },
@@ -147,6 +175,74 @@ export const openapi = {
     },
     "/v1/approvals/{actionId}": {
       post: { summary: "Approve or reject a held action (owner/admin, approver from the session)" },
+    },
+    "/v1/approvals/run-escalation": {
+      post: { summary: "Run approval reminder/escalation checks now" },
+    },
+    "/v1/approval-settings": {
+      get: { summary: "Approval notification and escalation settings" },
+      put: { summary: "Update approval notification and escalation settings" },
+    },
+    "/v1/approval-events": {
+      get: { summary: "Recent approval notification/escalation events" },
+    },
+    "/v1/revocations": {
+      get: { summary: "List revoked agents and grants" },
+    },
+    "/v1/workload-identities": {
+      get: { summary: "List workload identity tokens bound to agents" },
+      post: { summary: "Create a workload identity token (shown once)" },
+    },
+    "/v1/workload-identities/{id}": { delete: { summary: "Revoke a workload identity token" } },
+    "/v1/tools": { get: { summary: "List approved tool-definition pins" } },
+    "/v1/tool-metadata": { get: { summary: "List per-tool risk, policy, and redaction metadata" } },
+    "/v1/tool-metadata/{tool}": { put: { summary: "Set per-tool risk, policy default, and redaction fields" } },
+    "/v1/environments/{id}/freeze": {
+      get: { summary: "Environment freeze status" },
+      post: { summary: "Freeze an environment (incident response)" },
+    },
+    "/v1/environments/{id}/thaw": { post: { summary: "Thaw a frozen environment" } },
+    "/v1/scim-groups": { get: { summary: "List SCIM groups and mapped roles" } },
+    "/v1/scim-groups/{id}": { patch: { summary: "Update a SCIM group's mapped role" } },
+    "/v1/audit-exports": {
+      get: { summary: "List audit export targets" },
+      post: { summary: "Add an OTLP/syslog/webhook audit export target" },
+    },
+    "/v1/audit-exports/{id}": { delete: { summary: "Remove an audit export target" } },
+    "/v1/revocation-drills": {
+      get: { summary: "List revocation drills" },
+      post: { summary: "Run a revocation drill with a signed report" },
+    },
+    "/v1/sso": {
+      get: { summary: "Per-org customer SSO (OIDC) configuration" },
+      put: { summary: "Configure per-org SSO (owner only; client secret stored encrypted)" },
+      delete: { summary: "Remove per-org SSO configuration" },
+    },
+    "/v1/audit-exports/deliveries": {
+      get: { summary: "Durable audit export delivery queue and status summary" },
+    },
+    "/v1/audit-exports/deliveries/retry": {
+      post: { summary: "Retry pending/dead audit export deliveries" },
+    },
+    "/v1/approvals/action/{token}": {
+      get: { summary: "Signed approval action confirmation page (no side effect)" },
+      post: { summary: "Execute a signed approval action link" },
+    },
+    "/v1/integrations/slack/interactions": {
+      post: { summary: "Slack interactive approval callback (signature verified)" },
+    },
+    "/v1/integrations/teams/actions": {
+      post: { summary: "Teams approval action webhook (shared secret verified)" },
+    },
+    "/v1/workload-identities/exchange": {
+      post: { summary: "Exchange a verified SPIFFE/OIDC/cloud JWT for a short-lived workload token" },
+    },
+    "/v1/tools/{tool}": {
+      put: { summary: "Pin an approved tool definition (rug-pull defense)" },
+      delete: { summary: "Remove a tool pin" },
+    },
+    "/v1/agents/{agentId}/revoke": {
+      post: { summary: "Activate the agent kill switch (revoke the agent immediately)" },
     },
     "/v1/attestation-endpoints": {
       get: { summary: "List provider webhook endpoints (secrets are never returned)" },

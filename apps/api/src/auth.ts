@@ -269,12 +269,41 @@ export async function acceptInvitesForEmail(user: User): Promise<void> {
   }
 }
 
+async function ensureOrgMembership(user: User, orgId: string | null | undefined, role: Role = "member"): Promise<void> {
+  if (!orgId) return;
+  const existing = await db()`
+    SELECT role FROM memberships WHERE org_id = ${orgId} AND user_id = ${user.id} LIMIT 1
+  `;
+  if (existing[0]) return;
+  await db()`
+    INSERT INTO memberships (org_id, user_id, role)
+    VALUES (${orgId}, ${user.id}, ${role})
+    ON CONFLICT (org_id, user_id) DO NOTHING
+  `;
+}
+
+async function inviteRoleForOrg(user: User, orgId: string | null | undefined): Promise<Role> {
+  if (!orgId) return "member";
+  const rows = await db()`
+    SELECT role FROM invites
+     WHERE lower(email) = ${user.email.toLowerCase()}
+       AND org_id = ${orgId}
+       AND accepted_at IS NULL
+       AND expires_at > now()
+     ORDER BY created_at LIMIT 1
+  `;
+  const role = rows[0]?.role as Role | undefined;
+  return role === "admin" || role === "owner" || role === "viewer" ? role : "member";
+}
+
 export async function upsertOidcUser(input: {
   email: string;
   name?: string | null;
   issuer?: string | null;
   subject?: string | null;
   emailVerified?: boolean;
+  /** When signing in through a per-org SSO configuration, ensure membership in this org. */
+  orgId?: string | null;
 }): Promise<User> {
   const email = input.email.trim().toLowerCase();
   const issuer = input.issuer?.trim() || null;
@@ -288,6 +317,20 @@ export async function upsertOidcUser(input: {
       subject,
     });
     await acceptInvitesForEmail(user);
+    if (input.orgId) {
+      const existingMembership = await db()`
+        SELECT 1 FROM memberships WHERE org_id = ${input.orgId} AND user_id = ${user.id} LIMIT 1
+      `;
+      if (!existingMembership[0]) {
+        const role = await inviteRoleForOrg(user, input.orgId);
+        await ensureOrgMembership(user, input.orgId, role);
+        await db()`
+          UPDATE invites SET accepted_at = now()
+           WHERE lower(email) = ${user.email.toLowerCase()} AND org_id = ${input.orgId}
+             AND accepted_at IS NULL AND expires_at > now()
+        `;
+      }
+    }
     if (!(await findMembership(user.id))) await createOrgForUser(user);
     return user;
   }
@@ -317,6 +360,20 @@ export async function upsertOidcUser(input: {
     `;
     const user = updated[0] as unknown as User;
     await acceptInvitesForEmail(user);
+    if (input.orgId) {
+      const existingMembership = await db()`
+        SELECT 1 FROM memberships WHERE org_id = ${input.orgId} AND user_id = ${user.id} LIMIT 1
+      `;
+      if (!existingMembership[0]) {
+        const role = await inviteRoleForOrg(user, input.orgId);
+        await ensureOrgMembership(user, input.orgId, role);
+        await db()`
+          UPDATE invites SET accepted_at = now()
+           WHERE lower(email) = ${user.email.toLowerCase()} AND org_id = ${input.orgId}
+             AND accepted_at IS NULL AND expires_at > now()
+        `;
+      }
+    }
     if (!(await findMembership(user.id))) await createOrgForUser(user);
     return user;
   }
@@ -351,6 +408,20 @@ export async function upsertOidcUser(input: {
     `;
     const user = updated[0] as unknown as User;
     await acceptInvitesForEmail(user);
+    if (input.orgId) {
+      const existingMembership = await db()`
+        SELECT 1 FROM memberships WHERE org_id = ${input.orgId} AND user_id = ${user.id} LIMIT 1
+      `;
+      if (!existingMembership[0]) {
+        const role = await inviteRoleForOrg(user, input.orgId);
+        await ensureOrgMembership(user, input.orgId, role);
+        await db()`
+          UPDATE invites SET accepted_at = now()
+           WHERE lower(email) = ${user.email.toLowerCase()} AND org_id = ${input.orgId}
+             AND accepted_at IS NULL AND expires_at > now()
+        `;
+      }
+    }
     if (!(await findMembership(user.id))) await createOrgForUser(user);
     return user;
   }
@@ -362,6 +433,20 @@ export async function upsertOidcUser(input: {
   `;
   const user = inserted[0] as unknown as User;
   await acceptInvitesForEmail(user);
+  if (input.orgId) {
+    const existingMembership = await db()`
+      SELECT 1 FROM memberships WHERE org_id = ${input.orgId} AND user_id = ${user.id} LIMIT 1
+    `;
+    if (!existingMembership[0]) {
+      const role = await inviteRoleForOrg(user, input.orgId);
+      await ensureOrgMembership(user, input.orgId, role);
+      await db()`
+        UPDATE invites SET accepted_at = now()
+         WHERE lower(email) = ${user.email.toLowerCase()} AND org_id = ${input.orgId}
+           AND accepted_at IS NULL AND expires_at > now()
+      `;
+    }
+  }
   if (!(await findMembership(user.id))) await createOrgForUser(user);
   return user;
 }

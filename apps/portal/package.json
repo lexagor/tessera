@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.62.11",
+    "@tessera-verify/verify": "workspace:^",
     "@tessera/ui": "workspace:*",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

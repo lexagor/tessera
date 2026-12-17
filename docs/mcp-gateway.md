@@ -1,5 +1,9 @@
 # MCP gateway
 
+`@tessera-verify/mcp-server` is the standalone offline verification server (no broker or
+network); see [`mcp-server.md`](mcp-server.md). The gateway below brokers live `tools/call`
+requests through Tessera.
+
 `@tessera-verify/mcp-adapter` includes a Streamable-HTTP MCP gateway (`createMcpGateway`) that
 exposes `initialize`, `tools/list`, and brokered `tools/call` as JSON-RPC 2.0.
 

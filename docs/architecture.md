@@ -33,6 +33,7 @@ apps/site     marketing, docs, pricing, trust center
 | `packages/receipt-schema` | TypeScript | Receipt v2 schema, hashing, EIP-712 types |
 | `packages/verifier` | TypeScript | Independent v1/v2 verifier |
 | `packages/mcp-adapter` | TypeScript | MCP tool-call middleware |
+| `packages/mcp-server` | TypeScript | Standalone stdio MCP server for offline receipt verification |
 | `packages/langchain` | TypeScript | LangChain tool wrapper |
 | `packages/agent-receipts` | TypeScript | Agent Receipts v0.5.0 / W3C VC export |
 | `packages/ui` | TypeScript | Shared portal/verifier design tokens and primitives |

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added — standalone MCP verification server
+
+- **`@tessera-verify/mcp-server`** is a zero-config stdio MCP server that exposes offline
+  receipt verification tools (`verify_receipt`, `verify_action`, `verify_chain`,
+  `hash_receipt`) backed by the independent verifier. It starts with no secrets, makes no
+  network calls, marks every tool read-only, and documents that `expectedSigner` is needed for
+  authenticity and tamper detection. Includes a root `Dockerfile` and `glama.json` for Glama
+  introspection, plus release-workflow build/pack/stage steps.
+
 ### Fixed — verification, control plane, and public site
 
 - **Action-pair verification no longer ignores the signer.** `verifyAction` now rejects an

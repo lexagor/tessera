@@ -198,6 +198,14 @@ async function captureVerifierScreenshots(recordPath) {
   }
 }
 
+if (!existsSync(join(ROOT, "apps", "verify", "dist", "index.html"))) {
+  const built = spawnSync("corepack", ["pnpm", "--filter", "@tessera/verify-app", "build"], {
+    cwd: ROOT,
+    stdio: "inherit",
+  });
+  if (built.status !== 0) throw new Error("failed to build the verifier app");
+}
+
 await captureVerifierScreenshots(join(OUT_DIR, "allowed-action.json"));
 
 const data = {

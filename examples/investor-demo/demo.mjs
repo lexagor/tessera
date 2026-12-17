@@ -20,7 +20,11 @@ const OUT_DIR = process.env.OUT_DIR ?? mkdtempSync(join(tmpdir(), "tessera-inves
 let signer = process.env.EXPECTED_SIGNER ?? "";
 const VERIFIER = process.env.VERIFIER_CLI ?? "packages/verifier/dist/cli.js";
 const DEMO_KEY = process.env.TESSERA_DEMO_KEY ?? "tsk_demo_local";
-const DOMAIN = { chainId: 84532, verifyingContract: "0x0000000000000000000000000000000000000000" };
+const DOMAIN = {
+  chainId: Number(process.env.CHAIN_ID ?? 84532),
+  verifyingContract:
+    process.env.RECEIPT_ANCHOR_ADDRESS ?? "0x0000000000000000000000000000000000000000",
+};
 
 mkdirSync(OUT_DIR, { recursive: true, mode: 0o700 });
 

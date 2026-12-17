@@ -5,7 +5,7 @@ import { getAuthConfig } from "../api";
 export function LoginPage() {
   const config = useQuery({ queryKey: ["auth-config"], queryFn: getAuthConfig, retry: false });
   return (
-    <div className="tf-login">
+    <main className="tf-login">
       <div className="tf-login-card">
         <p className="tf-kpi-label">Tessera</p>
         <h1>Prove every agent action.</h1>
@@ -25,6 +25,6 @@ export function LoginPage() {
           Access is invite-only. Ask your workspace owner for an invitation.
         </p>
       </div>
-    </div>
+    </main>
   );
 }

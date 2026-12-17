@@ -8,8 +8,9 @@ deliberately narrow: one provider, one binding mechanism, one extra record on th
 
 It proves:
 
-- A provider-signed event exists, and the broker verified its signature with a webhook secret
-  that the tenant never receives.
+- A provider-signed event exists, and the broker verified its signature with the webhook
+  signing secret the tenant configured from the provider dashboard and the broker stores
+  encrypted (the tenant never receives it back from the API).
 - That event names **this** action: the reference is one the broker stamped on the outbound
   provider call and the provider echoed back inside the signed payload.
 - The event arrived within the configured replay window, was delivered once

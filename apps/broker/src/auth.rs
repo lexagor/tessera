@@ -759,7 +759,13 @@ impl CachedApiKeyStore {
     }
 
     fn cache_key(plaintext: &str) -> String {
-        format!("tessera:apikey:{}", hash_key(plaintext))
+        format!("{}{}", Self::CACHE_PREFIX, hash_key(plaintext))
+    }
+
+    const CACHE_PREFIX: &'static str = "tessera:apikey:";
+
+    async fn invalidate(&self) {
+        let _ = self.cache.clear_prefix(Self::CACHE_PREFIX).await;
     }
 }
 
@@ -773,7 +779,7 @@ impl ApiKeyStore for CachedApiKeyStore {
         options: NewKeyOptions,
     ) -> Result<(ApiKeyRecord, String), BrokerError> {
         let result = self.inner.create(tenant, name, plaintext, options).await?;
-        let _ = self.cache.clear().await;
+        self.invalidate().await;
         Ok(result)
     }
 
@@ -781,13 +787,25 @@ impl ApiKeyStore for CachedApiKeyStore {
         let key = Self::cache_key(plaintext);
         if let Ok(Some(cached)) = self.cache.get(&key).await {
             if let Ok(record) = serde_json::from_str::<ApiKeyRecord>(&cached) {
-                return Ok(Some(record));
+                // Re-check liveness on every cache hit: a key can expire while its cache
+                // entry is still present, and a zero/rounded TTL must never extend its life.
+                if record_is_live(&record, chrono::Utc::now()) {
+                    return Ok(Some(record));
+                }
+                let _ = self.cache.delete(&key).await;
+                return Ok(None);
             }
         }
         let record = self.inner.authenticate(plaintext).await?;
+        // Defense in depth for stores that filter incompletely: an expired or revoked record
+        // is never returned or cached.
         if let Some(record) = &record {
+            if !record_is_live(record, chrono::Utc::now()) {
+                return Ok(None);
+            }
             if let Ok(encoded) = serde_json::to_string(record) {
-                // Never cache a key past its own expiry.
+                // Never cache a key past its own expiry. If less than a full second remains,
+                // do not cache at all: ttl=0 means "no expiry" in the memory cache.
                 let ttl = match record.expires_at.as_deref() {
                     Some(raw) => chrono::DateTime::parse_from_rfc3339(raw)
                         .map(|expires_at| {
@@ -799,7 +817,9 @@ impl ApiKeyStore for CachedApiKeyStore {
                         .min(self.ttl_secs),
                     None => self.ttl_secs,
                 };
-                let _ = self.cache.put(&key, &encoded, ttl).await;
+                if ttl > 0 {
+                    let _ = self.cache.put(&key, &encoded, ttl).await;
+                }
             }
         }
         Ok(record)
@@ -822,7 +842,7 @@ impl ApiKeyStore for CachedApiKeyStore {
             .update(tenant, id, scope, rate_limit_per_min, expected_version)
             .await?;
         if matches!(result, MutateOutcome::Done(_)) {
-            let _ = self.cache.clear().await;
+            self.invalidate().await;
         }
         Ok(result)
     }
@@ -839,7 +859,7 @@ impl ApiKeyStore for CachedApiKeyStore {
             .renew(tenant, id, expires_at, expected_version)
             .await?;
         if matches!(result, MutateOutcome::Done(_)) {
-            let _ = self.cache.clear().await;
+            self.invalidate().await;
         }
         Ok(result)
     }
@@ -852,7 +872,7 @@ impl ApiKeyStore for CachedApiKeyStore {
     ) -> Result<MutateOutcome<()>, BrokerError> {
         let result = self.inner.revoke(tenant, id, expected_version).await?;
         if matches!(result, MutateOutcome::Done(_)) {
-            let _ = self.cache.clear().await;
+            self.invalidate().await;
         }
         Ok(result)
     }
@@ -1001,6 +1021,31 @@ mod tests {
             store.revoke("acme", &record.id, None).await.unwrap(),
             MutateOutcome::Done(())
         );
+        assert!(store.authenticate(&key).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn cached_store_never_returns_or_caches_an_expired_key() {
+        let inner = Arc::new(MemoryApiKeyStore::new());
+        let (_record, key) = inner
+            .create("acme", "expiring", None, Default::default())
+            .await
+            .unwrap();
+        let cache = Arc::new(crate::cache::MemoryCache::new());
+        let store = CachedApiKeyStore::new(inner, cache.clone(), 60);
+        // Seed a cached record that is already expired; the cache hit must still be checked.
+        let expired = ApiKeyRecord {
+            expires_at: Some((chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339()),
+            ..new_record("acme", "expiring", &key)
+        };
+        cache
+            .put(
+                &CachedApiKeyStore::cache_key(&key),
+                &serde_json::to_string(&expired).unwrap(),
+                60,
+            )
+            .await
+            .unwrap();
         assert!(store.authenticate(&key).await.unwrap().is_none());
     }
 

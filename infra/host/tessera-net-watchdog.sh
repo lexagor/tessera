@@ -11,19 +11,36 @@
 set -eu
 
 IFACE="${TESSERA_NET_IFACE:-ens6}"
-IP="${TESSERA_PUBLIC_IP:-198.71.63.45}"
-GW="${TESSERA_NET_GATEWAY:-198.71.63.1}"
-STATE=/run/tessera-net-watchdog.count
+IP="${TESSERA_PUBLIC_IP:-}"
+GW="${TESSERA_NET_GATEWAY:-}"
+# Persistent state so a reboot loop cannot reset the attempt counter and repeat forever.
+STATE=/var/lib/tessera-net-watchdog.count
+REBOOTED=/var/lib/tessera-net-watchdog.rebooted
 LOG=/var/log/tessera-net-watchdog.log
 MAX_RESTARTS=3
 MAX_ATTEMPTS=15
+mkdir -p "$(dirname "$STATE")"
 
-have_ip() { ip -4 -o addr show dev "$IFACE" 2>/dev/null | grep -q " $IP/"; }
-have_route() { ip -4 route show default 2>/dev/null | grep -q "via $GW"; }
+# When an explicit IP/gateway is configured, require that exact assignment. Otherwise
+# accept any global IPv4 address and default route on the interface (DHCP may reassign it).
+have_ip() {
+  if [ -n "$IP" ]; then
+    ip -4 -o addr show dev "$IFACE" 2>/dev/null | grep -q " $IP/"
+  else
+    ip -4 -o addr show dev "$IFACE" 2>/dev/null | grep -q "inet .* scope global"
+  fi
+}
+have_route() {
+  if [ -n "$GW" ]; then
+    ip -4 route show default 2>/dev/null | grep -q "via $GW"
+  else
+    ip -4 route show default 2>/dev/null | grep -q "^default "
+  fi
+}
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
 
 if have_ip && have_route; then
-  [ -f "$STATE" ] && rm -f "$STATE"
+  rm -f "$STATE" "$REBOOTED"
   exit 0
 fi
 
@@ -47,14 +64,18 @@ if [ "$n" -ge "$MAX_RESTARTS" ] && [ "$n" -lt "$MAX_ATTEMPTS" ]; then
   sleep 8
   if have_ip && have_route; then
     log "recovered after networkd restart"
-    rm -f "$STATE"
+    rm -f "$STATE" "$REBOOTED"
     exit 0
   fi
 fi
 
 if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
-  log "no connectivity after $n attempts; rebooting"
-  rm -f "$STATE"
+  if [ -f "$REBOOTED" ]; then
+    log "still unhealthy after a reboot; refusing to loop; manual intervention required"
+    exit 1
+  fi
+  log "no connectivity after $n attempts; rebooting once"
+  touch "$REBOOTED"
   systemctl reboot
 fi
 exit 0

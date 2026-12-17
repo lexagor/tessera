@@ -24,7 +24,21 @@ DECLARE
         'anchor_targets',
         'approval_requests',
         'provider_attestation_endpoints',
-        'provider_attestation_events'
+        'provider_attestation_events',
+        'key_events',
+        'tool_pins',
+        'chain_checkpoints',
+        'alert_acks',
+        'alert_targets',
+        'remediation_policies',
+        'receipt_chain_p0',
+        'receipt_chain_p1',
+        'receipt_chain_p2',
+        'receipt_chain_p3',
+        'receipt_chain_p4',
+        'receipt_chain_p5',
+        'receipt_chain_p6',
+        'receipt_chain_p7'
     ];
 BEGIN
     FOREACH t IN ARRAY tables LOOP

@@ -1,9 +1,15 @@
 #!/bin/sh
 set -eu
+umask 077
 
 # Collect a non-secret, timestamped SOC 2 evidence snapshot. Review and redact before sharing.
-OUT="${1:-/tmp/tessera-soc2-$(date -u +%Y%m%dT%H%M%SZ)}"
-mkdir -p "$OUT"
+if [ -n "${1:-}" ]; then
+  OUT="$1"
+  mkdir -p "$OUT"
+else
+  OUT="$(mktemp -d "${TMPDIR:-/tmp}/tessera-soc2.XXXXXX")"
+fi
+chmod 700 "$OUT"
 
 git rev-parse HEAD > "$OUT/git-sha.txt" 2>/dev/null || echo "not a git worktree" > "$OUT/git-sha.txt"
 git status --short > "$OUT/git-status.txt" || true

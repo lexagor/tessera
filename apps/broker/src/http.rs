@@ -368,7 +368,10 @@ async fn resolve_tenant(
         return match state.keys.authenticate(&key).await {
             Ok(Some(record)) => Ok(Some(record)),
             Ok(None) => Err("invalid API key".into()),
-            Err(e) => Err(e.to_string()),
+            Err(e) => {
+                tracing::error!(error = %e, "API key authentication failed");
+                Err("authentication unavailable".into())
+            }
         };
     }
     if state.demo_allow {
@@ -425,6 +428,26 @@ fn operator_key(scope: &Option<Extension<ApiKeyScope>>) -> bool {
         Some(Extension(ApiKeyScope(scope))) => scope.is_unrestricted(),
         None => true,
     }
+}
+
+/// Tenant-wide reads expose every agent/resource; a key restricted to specific agents or
+/// resources must not bypass that restriction through a tenant-wide export or summary.
+fn tenant_wide_allowed(scope: &Option<Extension<ApiKeyScope>>) -> bool {
+    match scope {
+        Some(Extension(ApiKeyScope(scope))) => {
+            scope.agents.is_empty() && scope.resources.is_empty()
+        }
+        None => true,
+    }
+}
+
+fn denied_tenant_wide() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "API key is scoped to specific agents/resources; tenant-wide read is not allowed"
+        })),
+    )
 }
 
 fn agent_allowed(scope: &Option<Extension<ApiKeyScope>>, agent: &str) -> bool {
@@ -673,18 +696,27 @@ fn idempotency_cache_key(
     tenant: &str,
     key_id: Option<&Extension<ApiKeyId>>,
     endpoint: &str,
-) -> Option<String> {
-    let value = headers
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    let Some(raw) = headers
         .get("idempotency-key")
         .and_then(|header| header.to_str().ok())
         .map(str::trim)
-        .filter(|value| !value.is_empty())?;
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    if raw.len() > 128 || raw.chars().any(|c| c.is_control()) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Idempotency-Key must be 1..=128 printable characters" })),
+        ));
+    }
     let key_scope = key_id
         .map(|Extension(ApiKeyId(id))| id.as_str())
         .unwrap_or("demo");
     // Scoped per endpoint: one logical operation may use the same key for authorize and
     // record without the two calls colliding.
-    Some(format!("idem:{endpoint}:{tenant}:{key_scope}:{value}"))
+    Ok(Some(format!("idem:{endpoint}:{tenant}:{key_scope}:{raw}")))
 }
 
 /// Cached idempotency entry: the request fingerprint plus the original response. Binding the
@@ -703,6 +735,23 @@ fn request_fingerprint<T: serde::Serialize>(request: &T) -> String {
     }
 }
 
+fn idempotency_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let locks = LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = locks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.len() >= 10_000 {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    guard
+        .entry(key.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
 /// Replay a cached response for `cache_key` when the request fingerprint matches; run
 /// `execute` and cache the result otherwise. A mismatched fingerprint is a 409.
 async fn idempotent<T, F>(
@@ -718,8 +767,29 @@ where
     let Some(cache_key) = cache_key else {
         return execute.await;
     };
+    // Serialize concurrent requests with the same idempotency key inside this process so a
+    // retry racing the original cannot both execute and mint duplicate credentials/receipts.
+    let lock = idempotency_lock(&cache_key);
+    let _guard = lock.lock().await;
     if let Ok(Some(cached)) = state.cache.get(&cache_key).await {
-        if let Ok(entry) = serde_json::from_str::<IdempotencyEntry>(&cached) {
+        // Idempotency entries can contain issued credential material (bearer/AWS secrets).
+        // Encrypt them at rest with the tenant envelope key when configured; legacy/plain
+        // entries are still readable for rolling upgrades.
+        let plaintext = match &state.service.secrets {
+            Some(envelope) if crate::secrets::is_encrypted(&cached) => {
+                match envelope.decrypt(&cached) {
+                    Ok(value) => value,
+                    Err(_) => {
+                        return Err((
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": "idempotency cache could not be read" })),
+                        ));
+                    }
+                }
+            }
+            _ => cached.clone(),
+        };
+        if let Ok(entry) = serde_json::from_str::<IdempotencyEntry>(&plaintext) {
             if entry.request_hash == request_hash {
                 if let Ok(response) = serde_json::from_value::<T>(entry.response) {
                     return Ok(response);
@@ -736,17 +806,17 @@ where
     }
 
     let response = execute.await?;
-    if let (Ok(value), Ok(encoded)) = (
-        serde_json::to_value(&response),
-        serde_json::to_string(&IdempotencyEntry {
-            request_hash,
-            response: serde_json::to_value(&response).unwrap_or(serde_json::Value::Null),
-        }),
-    ) {
-        let _ = value;
+    if let Ok(encoded) = serde_json::to_string(&IdempotencyEntry {
+        request_hash,
+        response: serde_json::to_value(&response).unwrap_or(serde_json::Value::Null),
+    }) {
+        let stored = match &state.service.secrets {
+            Some(envelope) => envelope.encrypt(&encoded).unwrap_or(encoded),
+            None => encoded,
+        };
         let _ = state
             .cache
-            .put(&cache_key, &encoded, idempotency_ttl_secs())
+            .put(&cache_key, &stored, idempotency_ttl_secs())
             .await;
     }
     Ok(response)
@@ -783,7 +853,7 @@ async fn authorize_handler(
     }
     // Idempotent replay: a retried request with the same Idempotency-Key returns the original
     // response (and never issues a second credential or receipt).
-    let cache_key = idempotency_cache_key(&headers, &tenant, key_id.as_ref(), "authorize");
+    let cache_key = idempotency_cache_key(&headers, &tenant, key_id.as_ref(), "authorize")?;
     let request_hash = request_fingerprint(&req);
     let response = idempotent(&state, cache_key, request_hash, async {
         state
@@ -817,7 +887,7 @@ async fn record_handler(
     }
 
     // Idempotent replay: a retried outcome report returns the original response.
-    let cache_key = idempotency_cache_key(&headers, &tenant, key_id.as_ref(), "record");
+    let cache_key = idempotency_cache_key(&headers, &tenant, key_id.as_ref(), "record")?;
     let request_hash = request_fingerprint(&req);
     let response = idempotent(&state, cache_key, request_hash, async {
         state.service.record(&tenant, req).await.map_err(map_error)
@@ -837,7 +907,7 @@ async fn proxy_handler(
     if !capability_allowed(&scope, "proxy") {
         return Err(denied_capability("proxy"));
     }
-    let cache_key = idempotency_cache_key(&headers, &tenant, key_id.as_ref(), "proxy");
+    let cache_key = idempotency_cache_key(&headers, &tenant, key_id.as_ref(), "proxy")?;
     let request_hash = request_fingerprint(&req);
     let scope = scope.map(|Extension(ApiKeyScope(scope))| scope);
     let response = idempotent(&state, cache_key, request_hash, async {
@@ -985,7 +1055,11 @@ async fn anchor_handler(
 async fn list_policies(
     State(state): State<Arc<AppState>>,
     Extension(Tenant(tenant)): Extension<Tenant>,
+    scope: Option<Extension<ApiKeyScope>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !capability_allowed(&scope, "read") {
+        return Err(denied_capability("read"));
+    }
     let items = state
         .service
         .policies
@@ -1106,6 +1180,9 @@ async fn export_tenant_archive(
     if !capability_allowed(&scope, "read") {
         return Err(denied_capability("read"));
     }
+    if !tenant_wide_allowed(&scope) {
+        return Err(denied_tenant_wide());
+    }
     let bundle = state
         .service
         .export_tenant(&tenant)
@@ -1175,6 +1252,9 @@ async fn export_tenant(
     if !capability_allowed(&scope, "read") {
         return Err(denied_capability("read"));
     }
+    if !tenant_wide_allowed(&scope) {
+        return Err(denied_tenant_wide());
+    }
     let bundle = state
         .service
         .export_tenant(&tenant)
@@ -1228,6 +1308,9 @@ async fn anchor_gaps_handler(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if !capability_allowed(&scope, "read") {
         return Err(denied_capability("read"));
+    }
+    if !tenant_wide_allowed(&scope) {
+        return Err(denied_tenant_wide());
     }
     let gaps = state
         .service
@@ -1393,6 +1476,9 @@ async fn list_anchors(
     if !capability_allowed(&scope, "read") {
         return Err(denied_capability("read"));
     }
+    if !tenant_wide_allowed(&scope) {
+        return Err(denied_tenant_wide());
+    }
     let items = state
         .service
         .anchors
@@ -1546,7 +1632,11 @@ async fn metrics_handler(headers: HeaderMap) -> Response {
 async fn propose_policy_handler(
     State(state): State<Arc<AppState>>,
     Extension(Tenant(tenant)): Extension<Tenant>,
+    scope: Option<Extension<ApiKeyScope>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !capability_allowed(&scope, "read") {
+        return Err(denied_capability("read"));
+    }
     let proposal = state
         .service
         .propose_policy(&tenant)
@@ -1562,8 +1652,12 @@ async fn propose_policy_handler(
 async fn get_policy(
     State(state): State<Arc<AppState>>,
     Extension(Tenant(tenant)): Extension<Tenant>,
+    scope: Option<Extension<ApiKeyScope>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !capability_allowed(&scope, "read") {
+        return Err(denied_capability("read"));
+    }
     match state
         .service
         .policies
@@ -1583,9 +1677,18 @@ const MAX_POLICIES_PER_TENANT: usize = 100;
 async fn put_policy(
     State(state): State<Arc<AppState>>,
     Extension(Tenant(tenant)): Extension<Tenant>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(mut policy): Json<Policy>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    // Policies are the authorization core: changing them is an operator action, not
+    // something an integration key can do for itself.
+    if !keys_allowed(&state, &headers) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "not authorized to manage policies" })),
+        ));
+    }
     policy.id = id;
     // Creating a new policy is capped; updating an existing one is always allowed.
     let existing = state
@@ -1646,8 +1749,15 @@ fn policy_digest(policy: &Policy) -> String {
 async fn delete_policy(
     State(state): State<Arc<AppState>>,
     Extension(Tenant(tenant)): Extension<Tenant>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !keys_allowed(&state, &headers) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "not authorized to manage policies" })),
+        ));
+    }
     // Capture the digest before deletion so the ledger records what was removed.
     let before = state
         .service
@@ -1917,7 +2027,14 @@ async fn create_key(
 async fn list_keys(
     State(state): State<Arc<AppState>>,
     Extension(Tenant(tenant)): Extension<Tenant>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !keys_allowed(&state, &headers) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "not authorized to list keys" })),
+        ));
+    }
     let items = state.keys.list(&tenant).await.map_err(map_error)?;
     Ok(Json(json!({ "items": items })))
 }
@@ -1936,8 +2053,15 @@ struct AckAlertRequest {
 async fn ack_alert(
     State(state): State<Arc<AppState>>,
     Extension(Tenant(tenant)): Extension<Tenant>,
+    headers: HeaderMap,
     Json(body): Json<AckAlertRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !keys_allowed(&state, &headers) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "not authorized to acknowledge alerts" })),
+        ));
+    }
     let value = match body.value {
         Some(value) => value,
         None => state
@@ -1969,6 +2093,9 @@ async fn integrity_report(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if !capability_allowed(&scope, "read") {
         return Err(denied_capability("read"));
+    }
+    if !tenant_wide_allowed(&scope) {
+        return Err(denied_tenant_wide());
     }
     let mut report = state
         .service
@@ -2010,7 +2137,11 @@ async fn integrity_report(
 async fn list_alert_acks(
     State(state): State<Arc<AppState>>,
     Extension(Tenant(tenant)): Extension<Tenant>,
+    scope: Option<Extension<ApiKeyScope>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !capability_allowed(&scope, "read") {
+        return Err(denied_capability("read"));
+    }
     let acks = state
         .service
         .alert_acks
@@ -2329,6 +2460,12 @@ async fn revoke_key(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !keys_allowed(&state, &headers) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "not authorized to revoke keys" })),
+        ));
+    }
     let expected_version = if_match_version(&headers)?;
     match state
         .keys
@@ -2927,6 +3064,9 @@ async fn key_event_log(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if !capability_allowed(&scope, "read") {
         return Err(denied_capability("read"));
+    }
+    if !tenant_wide_allowed(&scope) {
+        return Err(denied_tenant_wide());
     }
     let since = match query.since.as_deref() {
         Some(raw) => Some(parse_cursor(raw)?),

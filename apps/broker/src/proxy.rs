@@ -53,6 +53,62 @@ pub struct ProxyResponse {
     pub outcome_recorded: bool,
 }
 
+/// Validate a proxy path before it is matched against a key's allowlist or forwarded.
+///
+/// The upstream URL is built by concatenating the provider base URL with this path, and the
+/// HTTP client normalizes dot segments. Rejecting encoded/plain traversal, query/fragment
+/// smuggling, backslashes, and control characters keeps an allowlisted prefix from being
+/// escaped (e.g. `/v1/refunds/../balance` or `/v1/refunds/%2e%2e/balance`).
+pub fn validate_proxy_path(path: &str) -> Result<(), BrokerError> {
+    if !path.starts_with('/') || path.contains("://") {
+        return Err(BrokerError::Invalid("path must be a relative path".into()));
+    }
+    if path
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '?' | '#' | '\\'))
+    {
+        return Err(BrokerError::Invalid(
+            "path contains forbidden characters".into(),
+        ));
+    }
+    for segment in path.split('/') {
+        let decoded = percent_decode(segment)?;
+        if decoded == "."
+            || decoded == ".."
+            || decoded.contains('/')
+            || decoded.contains('\\')
+            || decoded.chars().any(|c| c.is_control())
+        {
+            return Err(BrokerError::Invalid(
+                "path must not contain dot segments or encoded separators".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn percent_decode(segment: &str) -> Result<String, BrokerError> {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = segment
+                .get(index + 1..index + 3)
+                .ok_or_else(|| BrokerError::Invalid("malformed percent encoding in path".into()))?;
+            let value = u8::from_str_radix(hex, 16)
+                .map_err(|_| BrokerError::Invalid("malformed percent encoding in path".into()))?;
+            out.push(value);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out)
+        .map_err(|_| BrokerError::Invalid("path contains invalid UTF-8 encoding".into()))
+}
+
 /// Forward one request to the provider encoded by `spec`, authenticating with `secret`.
 pub async fn forward(
     client: &reqwest::Client,
@@ -61,9 +117,7 @@ pub async fn forward(
     req: &ProxyRequest,
     idempotency_key: Option<&str>,
 ) -> Result<ProxyResponse, BrokerError> {
-    if !req.path.starts_with('/') || req.path.contains("://") {
-        return Err(BrokerError::Invalid("path must be a relative path".into()));
-    }
+    validate_proxy_path(&req.path)?;
 
     // Only ordinary HTTP methods may be forwarded (no CONNECT/TRACE/extension tokens).
     let method_str = req.method.to_uppercase();
@@ -128,7 +182,7 @@ pub async fn forward(
         builder = builder.body(body.clone());
     }
 
-    let resp = builder
+    let mut resp = builder
         .send()
         .await
         .map_err(|e| BrokerError::Issuer(format!("proxy request failed: {e}")))?;
@@ -148,15 +202,22 @@ pub async fn forward(
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let body = resp
-        .text()
+    // Read in chunks so a chunked/unbounded upstream response cannot exhaust memory before
+    // the cap is checked.
+    let mut body_bytes: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| BrokerError::Issuer(format!("proxy body read failed: {e}")))?;
-    if body.len() as u64 > MAX_RESPONSE_BYTES {
-        return Err(BrokerError::Issuer(format!(
-            "provider response exceeds {MAX_RESPONSE_BYTES} bytes"
-        )));
+        .map_err(|e| BrokerError::Issuer(format!("proxy body read failed: {e}")))?
+    {
+        if body_bytes.len() as u64 + chunk.len() as u64 > MAX_RESPONSE_BYTES {
+            return Err(BrokerError::Issuer(format!(
+                "provider response exceeds {MAX_RESPONSE_BYTES} bytes"
+            )));
+        }
+        body_bytes.extend_from_slice(&chunk);
     }
+    let body = String::from_utf8_lossy(&body_bytes).into_owned();
 
     Ok(ProxyResponse {
         status,
@@ -221,6 +282,26 @@ mod tests {
                 "path {bad} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn rejects_dot_segment_and_encoded_traversal_paths() {
+        for bad in [
+            "/v1/refunds/../balance",
+            "/v1/refunds/%2e%2e/balance",
+            "/v1/refunds/%2E%2E/balance",
+            "/v1/refunds/..%2fbalance",
+            "/v1/refunds?x=1",
+            "/v1/refunds#frag",
+            "/v1/refunds\\evil",
+        ] {
+            assert!(
+                validate_proxy_path(bad).is_err(),
+                "path {bad} must be rejected"
+            );
+        }
+        assert!(validate_proxy_path("/v1/refunds").is_ok());
+        assert!(validate_proxy_path("/v1/refunds/re_123").is_ok());
     }
 
     #[test]

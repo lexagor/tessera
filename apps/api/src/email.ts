@@ -37,6 +37,10 @@ function escapeHtml(value: string): string {
 }
 
 /** Send through Resend's HTTP API. Disabled deployments keep the manual invite link flow. */
+function safeSubject(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").slice(0, 200);
+}
+
 export async function sendEmail(message: EmailMessage): Promise<EmailResult> {
   if (!emailConfigured()) return { sent: false, provider: "disabled" };
   const response = await fetch("https://api.resend.com/emails", {
@@ -48,7 +52,7 @@ export async function sendEmail(message: EmailMessage): Promise<EmailResult> {
     body: JSON.stringify({
       from: env.EMAIL_FROM,
       to: [message.to],
-      subject: message.subject,
+      subject: safeSubject(message.subject),
       text: message.text,
       ...(message.html ? { html: message.html } : {}),
       ...(message.replyTo ?? env.EMAIL_REPLY_TO

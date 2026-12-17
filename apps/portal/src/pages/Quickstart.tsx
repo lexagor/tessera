@@ -219,7 +219,7 @@ export function QuickstartPage() {
       <ErrorBanner message={error} />
 
       <Card style={{ marginBottom: 16 }}>
-        <div className="tf-onboarding-steps" aria-label="Quickstart progress">
+        <div className="tf-onboarding-steps" role="group" aria-label="Quickstart progress">
           <Step number={1} label="Environment" active={step === 1} done={Boolean(environmentId)} />
           <Step number={2} label="Policy" active={step === 2} done={policySaved} />
           <Step number={3} label="Agent key" active={step === 3} done={Boolean(agentKey)} />
@@ -237,6 +237,7 @@ export function QuickstartPage() {
           <div className="tf-actions" style={{ marginTop: 10 }}>
             <input
               className="tf-input"
+              aria-label="Environment name"
               value={environmentName}
               onChange={(event) => setEnvironmentName(event.target.value)}
               placeholder="Environment name"

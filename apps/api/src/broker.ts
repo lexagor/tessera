@@ -277,7 +277,14 @@ export function putPolicy(
 ): Promise<Record<string, unknown>> {
   return request(
     `/v1/policies/${encodeURIComponent(id)}`,
-    { method: "PUT", body: JSON.stringify(body) },
+    {
+      method: "PUT",
+      body: JSON.stringify(body),
+      // Policy writes are operator-only at the broker; forward the admin token when set.
+      headers: env.BROKER_ADMIN_TOKEN
+        ? { "x-tessera-admin": env.BROKER_ADMIN_TOKEN }
+        : {},
+    },
     environment,
   );
 }
@@ -288,7 +295,12 @@ export function deletePolicy(
 ): Promise<Record<string, unknown>> {
   return request(
     `/v1/policies/${encodeURIComponent(id)}`,
-    { method: "DELETE" },
+    {
+      method: "DELETE",
+      headers: env.BROKER_ADMIN_TOKEN
+        ? { "x-tessera-admin": env.BROKER_ADMIN_TOKEN }
+        : {},
+    },
     environment,
   );
 }

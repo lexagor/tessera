@@ -4,7 +4,12 @@ Broker ephemeral, intent-validated credentials for agent tool calls.
 """
 
 from .client import TesseraClient, create_client
-from .errors import TesseraError, TesseraHTTPError, TesseraTransportError
+from .errors import (
+    ApprovalRequiredError,
+    TesseraError,
+    TesseraHTTPError,
+    TesseraTransportError,
+)
 from .types import (
     AgentMetadataInput,
     AnchorBatch,
@@ -33,6 +38,7 @@ __all__ = [
     "canonicalize",
     "TesseraConfig",
     "TesseraError",
+    "ApprovalRequiredError",
     "TesseraHTTPError",
     "TesseraTransportError",
     "PrincipalInput",

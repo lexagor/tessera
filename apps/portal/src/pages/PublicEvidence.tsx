@@ -15,16 +15,16 @@ export function PublicEvidencePage() {
   });
 
   if (query.isLoading) {
-    return <div className="tf-public-shell"><Card>Loading evidence pack…</Card></div>;
+    return <main className="tf-public-shell"><Card>Loading evidence pack…</Card></main>;
   }
   if (query.isError || !query.data) {
     return (
-      <div className="tf-public-shell">
+      <main className="tf-public-shell">
         <Card>
           <h1>Reviewer link unavailable</h1>
           <p className="tf-muted">This link is invalid, expired, or has been revoked by the workspace owner.</p>
         </Card>
-      </div>
+      </main>
     );
   }
 
@@ -32,7 +32,7 @@ export function PublicEvidencePage() {
   const summary = pack.summary;
 
   return (
-    <div className="tf-public-shell">
+    <main className="tf-public-shell">
       <header className="tf-public-head">
         <div>
           <Link to="/" className="tf-brand">Tessera</Link>
@@ -66,6 +66,6 @@ export function PublicEvidencePage() {
         <span>Security questions: <a href={`mailto:${securityContact}`}>{securityContact}</a></span>
         <span>Verify the archive offline with <code>tessera-verify</code>.</span>
       </footer>
-    </div>
+    </main>
   );
 }

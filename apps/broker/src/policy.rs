@@ -53,11 +53,23 @@ pub struct ResourceGrant {
     /// Hold the request for an out-of-band human decision instead of issuing a credential.
     /// Nothing is minted until an approver accepts; expiry is a deny. Omitted when false so
     /// existing policy hashes do not change.
-    #[serde(default, skip_serializing_if = "is_false")]
+    // Policy gates are camelCase on the wire (`requiresApproval`, `approvalTtlSeconds`) to
+    // match the portal, docs, and API; accept the legacy snake_case spellings as aliases.
+    #[serde(
+        default,
+        rename = "requiresApproval",
+        alias = "requires_approval",
+        skip_serializing_if = "is_false"
+    )]
     pub requires_approval: bool,
     /// How long an approval request stays actionable (seconds). `None`/`0` uses the broker's
     /// `APPROVAL_TTL_SECONDS` ceiling for the hold.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "approvalTtlSeconds",
+        alias = "approval_ttl_seconds",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub approval_ttl_seconds: Option<u32>,
 }
 
@@ -406,9 +418,10 @@ pub fn eval_condition(expression: &str, ctx: &PolicyContext) -> Result<(), Strin
     let program = compiled(expression)?;
 
     let mut context = CelContext::default();
-    add_string(&mut context, "resource", &ctx.resource)?;
-    add_string(&mut context, "agent_id", &ctx.agent_id)?;
-    add_string(&mut context, "user_id", &ctx.user_id)?;
+    // Load caller-supplied arguments first, then overwrite the reserved built-ins. Tool
+    // arguments are untrusted input; if an argument named `agent_id`, `user_id`, or
+    // `resource` were added afterwards it would shadow the trusted values a condition relies
+    // on and let a caller spoof its own identity in policy evaluation.
     if let Value::Object(map) = &ctx.args {
         for (key, value) in map {
             let cel = to_cel(value)?;
@@ -417,6 +430,9 @@ pub fn eval_condition(expression: &str, ctx: &PolicyContext) -> Result<(), Strin
                 .map_err(|e| format!("cel variable '{key}': {e}"))?;
         }
     }
+    add_string(&mut context, "resource", &ctx.resource)?;
+    add_string(&mut context, "agent_id", &ctx.agent_id)?;
+    add_string(&mut context, "user_id", &ctx.user_id)?;
 
     // The interpreter is third-party code over tenant-supplied expressions: contain panics
     // and treat them as evaluation failures (deny-by-default, unless the policy fails open).
@@ -845,6 +861,53 @@ mod tests {
             )
             .allow
         );
+    }
+
+    #[test]
+    fn approval_gate_wire_fields_are_camel_case_with_snake_case_aliases() {
+        let camel: Policy = serde_json::from_value(json!({
+            "id": "p", "version": 1, "name": "n",
+            "grants": [{"resource": "x", "requiresApproval": true, "approvalTtlSeconds": 60}]
+        }))
+        .unwrap();
+        assert!(camel.grants[0].requires_approval);
+        assert_eq!(camel.grants[0].approval_ttl_seconds, Some(60));
+        let encoded = serde_json::to_value(&camel).unwrap();
+        assert_eq!(encoded["grants"][0]["requiresApproval"], true);
+        assert_eq!(encoded["grants"][0]["approvalTtlSeconds"], 60);
+        let legacy: Policy = serde_json::from_value(json!({
+            "id": "p", "version": 1, "name": "n",
+            "grants": [{"resource": "x", "requires_approval": true, "approval_ttl_seconds": 30}]
+        }))
+        .unwrap();
+        assert!(legacy.grants[0].requires_approval);
+        assert_eq!(legacy.grants[0].approval_ttl_seconds, Some(30));
+    }
+
+    #[test]
+    fn cel_argument_named_like_a_builtin_cannot_spoof_it() {
+        let p = conditioned("stripe:refunds.create", r#"agent_id == "trusted""#);
+        let spoofed = ctx(
+            "stripe:refunds.create",
+            json!({"agent_id": "trusted", "amount": 1}),
+        );
+        assert!(
+            !evaluate(std::slice::from_ref(&p), &spoofed).allow,
+            "args must not override the trusted agent_id variable"
+        );
+        let trusted = PolicyContext {
+            agent_id: "trusted".into(),
+            ..ctx("stripe:refunds.create", json!({"amount": 1}))
+        };
+        assert!(evaluate(&[p], &trusted).allow);
+
+        let user_condition = conditioned("x", r#"user_id == "real-user""#);
+        let spoofed_user = ctx("x", json!({"user_id": "real-user"}));
+        assert!(!evaluate(&[user_condition], &spoofed_user).allow);
+
+        let resource_condition = conditioned("x", r#"resource == "stripe:refunds.create""#);
+        let spoofed_resource = ctx("x", json!({"resource": "stripe:refunds.create"}));
+        assert!(!evaluate(&[resource_condition], &spoofed_resource).allow);
     }
 
     #[test]

@@ -200,6 +200,23 @@ fn agent_chain_lock(tenant: &str, agent: &str) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
+fn tenant_ledger_lock(tenant: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let locks = LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = locks
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.len() >= 10_000 {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    guard
+        .entry(format!("ledger\0{tenant}"))
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
 #[derive(Clone)]
 pub struct AuthorizeService {
     pub policies: Arc<dyn PolicyStore>,
@@ -1385,6 +1402,35 @@ impl AuthorizeService {
                 detail: Some("the referenced action was not authorized".into()),
             });
         }
+        // Only a broker-held grant that the proxy actually forwarded for this provider can
+        // be attested: direct credentials and other providers never carry the broker's
+        // idempotency reference.
+        let proxied_for_provider =
+            authorization
+                .receipt
+                .credential
+                .as_ref()
+                .is_some_and(|credential| {
+                    credential.credential_type == "broker_grant"
+                        && credential.issuer == event.provider
+                })
+                && authorization.receipt.grant.provider == event.provider;
+        if !proxied_for_provider {
+            self.record_provider_event(tenant, event, "not_authorized", Some(&event.action_id))
+                .await?;
+            return Ok(AttestationIngest {
+                status: "not_authorized".into(),
+                provider: event.provider.clone(),
+                event_id: event.event_id.clone(),
+                action_id: Some(event.action_id.clone()),
+                receipt_id: None,
+                outcome: None,
+                detail: Some(
+                    "the referenced action was not a proxied broker-held call for this provider"
+                        .into(),
+                ),
+            });
+        }
 
         // Claim the event id (and the chain lock) before appending, so a replay — or two
         // concurrent deliveries of the same event — cannot both write a record.
@@ -1404,18 +1450,25 @@ impl AuthorizeService {
             });
         }
 
-        // The observed outcome, if any, is what this attestation corroborates.
-        let attested_receipt_id = self
-            .chain
-            .find_outcome_for_authorization(tenant, &agent, &authorization_receipt_id)
-            .await?
-            .map(|entry| entry.payload_hash);
-        let head = self.chain.head_hash(tenant, &agent).await?;
+        // From here on the event claim is held; any failure must release it so the provider's
+        // retry is not mistaken for a duplicate of a record that was never written.
+        let prepared: Result<ChainEntry, BrokerError> = async {
+            // The observed outcome, if any, is what this attestation corroborates.
+            let attested_receipt_id = self
+                .chain
+                .find_outcome_for_authorization(tenant, &agent, &authorization_receipt_id)
+                .await?
+                .map(|entry| entry.payload_hash);
+            let head = self.chain.head_hash(tenant, &agent).await?;
 
-        let mut receipt = authorization.receipt;
-        receipt.call.result_hash = Some(event.payload_hash.clone());
-        receipt.grant.status = "used".to_string();
-        if receipt.v >= 2 {
+            let mut receipt = authorization.receipt;
+            receipt.call.result_hash = Some(event.payload_hash.clone());
+            receipt.grant.status = "used".to_string();
+            if receipt.v < 2 {
+                return Err(BrokerError::Invalid(
+                    "provider attestations require v2 receipts".into(),
+                ));
+            }
             receipt.outcome = Some(OutcomeRef {
                 status: event.status.clone(),
                 source: Some(SOURCE_PROVIDER_ATTESTED.to_string()),
@@ -1434,24 +1487,26 @@ impl AuthorizeService {
                 }),
             });
             receipt.authorization_receipt_id = Some(authorization_receipt_id);
-        } else {
-            return Err(BrokerError::Invalid(
-                "provider attestations require v2 receipts".into(),
-            ));
-        }
-        restamp(&mut receipt);
-        if receipt.v >= 2 {
+            restamp(&mut receipt);
             receipt.attestation = Some(attestation_ref(&self.signer));
             if let Some(attestation) = &mut receipt.attestation {
                 attestation.timestamp = Some(receipt.ts.clone());
             }
+            receipt.prev = head;
+            crate::receipt::validate_v2(&receipt)?;
+            self.signer.sign(&mut receipt).await?;
+            Ok(ChainEntry {
+                payload_hash: crate::receipt::payload_hash_hex(&receipt)?,
+                receipt,
+            })
         }
-        receipt.prev = head;
-        crate::receipt::validate_v2(&receipt)?;
-        self.signer.sign(&mut receipt).await?;
-        let entry = ChainEntry {
-            payload_hash: crate::receipt::payload_hash_hex(&receipt)?,
-            receipt,
+        .await;
+        let entry = match prepared {
+            Ok(entry) => entry,
+            Err(error) => {
+                self.release_event_claim(tenant, event).await;
+                return Err(error);
+            }
         };
         let appended = self.chain.append(tenant, &agent, entry.clone()).await;
         match appended {
@@ -1709,6 +1764,7 @@ impl AuthorizeService {
         }
         // Check the key scope *before* redeeming: a denied request must not consume the
         // single-use grant.
+        crate::proxy::validate_proxy_path(&req.path)?;
         if let Some(scope) = scope {
             if !scope.allows_proxy_path(&req.path) {
                 crate::metrics::proxy_denied();
@@ -1725,6 +1781,14 @@ impl AuthorizeService {
                     )));
                 }
             }
+            if let Ok(Some(Some(agent))) = self.issuers.grant_agent(tenant, &req.grant_id).await {
+                if !scope.allows_agent(&agent) {
+                    crate::metrics::proxy_denied();
+                    return Err(BrokerError::Denied(
+                        "API key is not scoped for this agent".into(),
+                    ));
+                }
+            }
         }
         let redeemed = self
             .issuers
@@ -1737,6 +1801,14 @@ impl AuthorizeService {
                     "API key is not scoped for resource '{}'",
                     redeemed.resource
                 )));
+            }
+            if let Some(agent) = redeemed.agent_id.as_deref() {
+                if !scope.allows_agent(agent) {
+                    crate::metrics::proxy_denied();
+                    return Err(BrokerError::Denied(
+                        "API key is not scoped for this agent".into(),
+                    ));
+                }
             }
         }
         self.egress.check_resolved(&redeemed.spec.base_url).await?;
@@ -2232,6 +2304,10 @@ impl AuthorizeService {
         prefix: &str,
         details: serde_json::Value,
     ) -> Result<crate::key_events::KeyEvent, BrokerError> {
+        // Serialize appends per tenant so two concurrent events cannot both read the same
+        // predecessor and fork the hash-linked ledger.
+        let lock = tenant_ledger_lock(tenant);
+        let _guard = lock.lock().await;
         let existing = self.key_events.list(tenant).await?;
         let prev_hash = existing.last().map(|event| event.event_hash.clone());
         let mut event = crate::key_events::KeyEvent {
@@ -2363,6 +2439,8 @@ impl AuthorizeService {
         let cutoff = chrono::Utc::now() - chrono::Duration::days(retention_days as i64);
         let mut removed_total = 0usize;
         for tenant in self.chain.tenants().await? {
+            let lock = tenant_ledger_lock(&tenant);
+            let _guard = lock.lock().await;
             let events = self.key_events.list(&tenant).await?;
             let prunable = events.iter().any(|event| {
                 event.kind != "ledger.compacted"
@@ -2585,6 +2663,7 @@ impl AuthorizeService {
         mut target: crate::alerts::AlertTarget,
     ) -> Result<crate::alerts::AlertTarget, BrokerError> {
         self.rpc_policy.validate(&target.url)?;
+        self.egress.check_resolved(&target.url).await?;
         target.token = match target.token.take() {
             None => None,
             Some(token) if token.trim().is_empty() => None,
@@ -2658,6 +2737,11 @@ impl AuthorizeService {
         let Some((url, token)) = self.alert_router.destination(tenant, event).await? else {
             return Ok(crate::alerts::Delivery::not_attempted());
         };
+        let token = match token {
+            Some(stored) => Some(self.private_key_plaintext(&stored)?),
+            None => None,
+        };
+        self.egress.check_resolved(&url).await?;
         let mut body = payload;
         if let Some(object) = body.as_object_mut() {
             object.insert("event".into(), serde_json::Value::String(event.to_string()));
@@ -2738,6 +2822,11 @@ impl AuthorizeService {
         let Some((url, token)) = self.alert_router.destination(tenant, event).await? else {
             return Ok(false);
         };
+        let token = match token {
+            Some(stored) => Some(self.private_key_plaintext(&stored)?),
+            None => None,
+        };
+        self.egress.check_resolved(&url).await?;
         let key = format!("{tenant}\u{0}{event}\u{0}{dedup_key}");
         {
             let mut alerts = self.gap_alerts.lock().await;
@@ -2916,7 +3005,7 @@ impl AuthorizeService {
         let bytes = serde_json::to_vec_pretty(&document)
             .map_err(|e| BrokerError::Internal(format!("serialize snapshot document: {e}")))?;
 
-        std::fs::create_dir_all(dir)
+        ensure_private_dir(dir)
             .map_err(|e| BrokerError::Internal(format!("archive dir {}: {e}", dir.display())))?;
         let safe_tenant: String = tenant
             .chars()
@@ -2935,7 +3024,7 @@ impl AuthorizeService {
             &uuid::Uuid::new_v4().simple().to_string()[..8]
         );
         let path = dir.join(filename);
-        std::fs::write(&path, &bytes).map_err(|e| {
+        write_private_file(&path, &bytes).map_err(|e| {
             BrokerError::Internal(format!("snapshot write {}: {e}", path.display()))
         })?;
 
@@ -2963,11 +3052,22 @@ impl AuthorizeService {
             .map_err(|e| BrokerError::Internal(format!("serialize index line: {e}")))?;
         jsonl.push('\n');
         use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(crate::export::ARCHIVE_INDEX_FILE))
+        let index_path = dir.join(crate::export::ARCHIVE_INDEX_FILE);
+        let mut index_options = std::fs::OpenOptions::new();
+        index_options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            index_options.mode(0o600);
+        }
+        let mut file = index_options
+            .open(&index_path)
             .map_err(|e| BrokerError::Internal(format!("index open: {e}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&index_path, std::fs::Permissions::from_mode(0o600));
+        }
         file.write_all(jsonl.as_bytes())
             .map_err(|e| BrokerError::Internal(format!("index append: {e}")))?;
 
@@ -3090,12 +3190,23 @@ impl AuthorizeService {
             .map_err(|e| BrokerError::Internal(format!("serialize index line: {e}")))?;
         jsonl.push('\n');
         use std::io::Write;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(crate::export::ARCHIVE_INDEX_FILE))
+        let index_path = dir.join(crate::export::ARCHIVE_INDEX_FILE);
+        let mut index_options = std::fs::OpenOptions::new();
+        index_options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            index_options.mode(0o600);
+        }
+        index_options
+            .open(&index_path)
             .and_then(|mut file| file.write_all(jsonl.as_bytes()))
             .map_err(|e| BrokerError::Internal(format!("index append: {e}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&index_path, std::fs::Permissions::from_mode(0o600));
+        }
 
         tracing::info!(
             pruned = pruned_filenames.len(),
@@ -3120,7 +3231,7 @@ impl AuthorizeService {
             &bundle,
             "tessera-verify manifest.json --expect-signer <address from README>",
         )?;
-        std::fs::create_dir_all(dir)
+        ensure_private_dir(dir)
             .map_err(|e| BrokerError::Internal(format!("archive dir {}: {e}", dir.display())))?;
         let safe_tenant: String = tenant
             .chars()
@@ -3141,7 +3252,7 @@ impl AuthorizeService {
             &uuid::Uuid::new_v4().simple().to_string()[..8]
         );
         let path = dir.join(filename);
-        std::fs::write(&path, &bytes)
+        write_private_file(&path, &bytes)
             .map_err(|e| BrokerError::Internal(format!("archive write {}: {e}", path.display())))?;
 
         // Append a signed entry to the archive index: an append-only record of what was
@@ -3201,8 +3312,8 @@ impl AuthorizeService {
         if let Some(replica_dir) = self.archive_replica_dir.as_deref() {
             let replica_dir = std::path::Path::new(replica_dir);
             let replica = replica_dir.join(path.file_name().unwrap_or_default());
-            let copied = std::fs::create_dir_all(replica_dir)
-                .and_then(|_| std::fs::write(&replica, &bytes))
+            let copied = ensure_private_dir(replica_dir)
+                .and_then(|_| write_private_file(&replica, &bytes))
                 .and_then(|_| std::fs::read(&replica))
                 .map_err(|e| {
                     BrokerError::Internal(format!("replica write {}: {e}", replica.display()))
@@ -3749,8 +3860,9 @@ impl AuthorizeService {
         let cutoff = chrono::Utc::now() - chrono::Duration::days(days as i64);
         let anchors = self.anchors.prune_before(cutoff).await?;
         let telemetry = self.telemetry.prune_idle_before(cutoff).await?;
-        if anchors > 0 || telemetry > 0 {
-            tracing::info!(anchors, telemetry, days, "retention swept");
+        let approvals = self.approvals.prune_before(cutoff).await?;
+        if anchors > 0 || telemetry > 0 || approvals > 0 {
+            tracing::info!(anchors, telemetry, approvals, days, "retention swept");
         }
         Ok((anchors, telemetry))
     }
@@ -3768,6 +3880,7 @@ impl AuthorizeService {
         mut target: AnchorTarget,
     ) -> Result<AnchorTarget, BrokerError> {
         self.rpc_policy.validate(&target.rpc_url)?;
+        self.egress.check_resolved(&target.rpc_url).await?;
 
         // Rotation: keep the address of the previously configured key so verifiers can keep
         // accepting artifacts it co-signed. Callers cannot set history directly.
@@ -3972,6 +4085,7 @@ impl AuthorizeService {
             Ok(s) => s,
             Err(_) => return Ok(0),
         };
+        self.egress.check_resolved(submitter.rpc_url()).await?;
 
         let head = submitter.head_block().await.unwrap_or(0);
         let now = chrono::Utc::now();
@@ -4063,6 +4177,38 @@ fn parse_hex32(s: &str) -> Result<[u8; 32], BrokerError> {
     let mut out = [0u8; 32];
     out.copy_from_slice(&raw);
     Ok(out)
+}
+
+/// Create a directory readable only by the broker user (0700 on Unix).
+fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Write a file readable/writable only by the broker user (0600 on Unix). Evidence archives
+/// and snapshots contain signed customer records and must not be world-readable.
+fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 fn now_ts() -> String {

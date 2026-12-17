@@ -167,6 +167,12 @@ export function verifyAuthorityToken(
     throw new Error("authorityToken audience is invalid");
   }
   if (!claims.sub) throw new Error("authorityToken subject is missing");
+  if (claims.scope !== "agent:authorize") {
+    throw new Error("authorityToken scope is invalid");
+  }
+  if (claims.principal_type !== "user") {
+    throw new Error("authorityToken principal type is invalid");
+  }
   if (!claims.jti || claims.jti.length > 256) {
     throw new Error("authorityToken jti is missing or too long");
   }

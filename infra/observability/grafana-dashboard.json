@@ -13,13 +13,13 @@
       "title": "API 5xx rate",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
-      "targets": [{ "expr": "sum(rate(tessera_api_errors_total[5m])) / clamp_min(sum(rate(tessera_api_requests_total[5m])), 1)", "legendFormat": "5xx ratio" }]
+      "targets": [{ "expr": "sum(rate(tessera_api_errors_total[5m])) / clamp_min(sum(rate(tessera_api_requests_total[5m])), 0.000001)", "legendFormat": "5xx ratio" }]
     },
     {
       "title": "API average latency",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
-      "targets": [{ "expr": "sum(rate(tessera_api_request_duration_seconds_sum[5m])) / clamp_min(sum(rate(tessera_api_request_duration_seconds_count[5m])), 1)", "legendFormat": "seconds" }]
+      "targets": [{ "expr": "sum(rate(tessera_api_request_duration_seconds_sum[5m])) / clamp_min(sum(rate(tessera_api_request_duration_seconds_count[5m])), 0.000001)", "legendFormat": "seconds" }]
     },
     {
       "title": "Rate-limited requests",

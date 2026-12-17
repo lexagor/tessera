@@ -169,9 +169,10 @@ export function Heatmap({ analytics }: { analytics: AnalyticsResult }) {
                 return (
                   <td key={day}>
                     <span
+                      role="img"
                       className={`tf-heat-cell heat-${intensity}`}
                       title={`${agent.agentId} · ${shortDay(day)} · ${actions} actions${cell?.denied ? ` · ${cell.denied} denied` : ""}`}
-                      aria-label={`${agent.agentId}, ${shortDay(day)}, ${actions} actions`}
+                      aria-label={`${agent.agentId}, ${shortDay(day)}, ${actions} actions${cell?.denied ? `, ${cell.denied} denied` : ""}`}
                     >
                       {actions || ""}
                     </span>

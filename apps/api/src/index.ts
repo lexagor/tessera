@@ -27,6 +27,14 @@ import { cleanupWebhookDeliveries, processWebhookDeliveries } from "./webhooks.j
 
 export const app = new Hono<AppEnv>();
 
+/** Paths carrying bearer tokens must never be written to logs. */
+export function redactRequestPath(path: string): string {
+  return path
+    .replace(/^\/v1\/public\/verify\/[^/]+/, "/v1/public/verify/:token")
+    .replace(/^\/v1\/public\/evidence\/[^/]+/, "/v1/public/evidence/:token")
+    .replace(/^\/invite\/[^/]+/, "/invite/:token");
+}
+
 app.use("*", async (c, next) => {
   const supplied = c.req.header("x-request-id");
   const requestId = supplied && /^[A-Za-z0-9._-]{1,128}$/.test(supplied) ? supplied : randomUUID();
@@ -53,7 +61,7 @@ app.use("*", async (c, next) => {
         service: "tessera-api",
         requestId,
         method: c.req.method,
-        path: c.req.path,
+        path: redactRequestPath(c.req.path),
         status: c.res.status,
         durationMs: Math.round(performance.now() - started),
       }),

@@ -17,7 +17,7 @@
       "hostedVerifier": "https://verify.thetessera.xyz/verify/MF8r1-gEjpTqJkMXBftezBAfqhy6UORapo-xluIMlW4",
       "hostedVerifierExpiresAt": "2027-11-13T08:14:49.952Z",
       "caveat": "Policy denial only: no credential was issued, no provider call was made, and the tenant is a public-proof tenant, not a customer workspace.",
-      "pageSha256": "f2d61a6a16da8a849fa83b82edd8ed643cd1601a26c029c95e1e4291c5dd3bed",
+      "pageSha256": "2b95f764e4b45e81f5fb06da2382e2b7d53be78f6aefe7a3fe182edf6ed330dc",
       "jsonSha256": "77fd9e91da324ff110663b459fbd678772de581f8b85e2479430154c872a9b09"
     },
     {
@@ -33,7 +33,7 @@
       "hostedVerifier": null,
       "hostedVerifierExpiresAt": null,
       "caveat": "Mock Stripe; caller-asserted principal; outcome is agent_reported. No real refund or credential was involved.",
-      "pageSha256": "f095f947c3bb185c35c3669995dafdb5f51b954121f121d2f0a83db02255d4a0",
+      "pageSha256": "ab0a6808c0a56668db4f5356827de2a084d4cda8d71bf5ea76ed4d9a1521142f",
       "jsonSha256": "04c0f4af2cb2b5833dd2c8b6df598590ecc6bd0f0e109179c9b367a3b5128c7e"
     },
     {
@@ -49,12 +49,12 @@
       "hostedVerifier": "https://verify.thetessera.xyz/verify/zumG5BY6b25CKFFrhmmkEV2BLy4UyF2TQioe4ADcc00",
       "hostedVerifierExpiresAt": "2027-12-14T23:59:59.000Z",
       "caveat": "Stripe test mode only; no live money moved. The displayed refund ID came from the broker-observed response; the signed outcome binds the response result hash.",
-      "pageSha256": "1a64ec97d6aa94f5734b0bdda73a9e95758ec4da59702505aa11ab65f19e1f51",
+      "pageSha256": "a42b1d9c457685734ba846d00cb8ca8eb8e14c28e0175ba7aabb15688fc229d0",
       "jsonSha256": "bf7acc84d543f6e5aeba2ec8473ab8d38ab188aa6daf0c895c3e7e0ec5b3d34b"
     },
     {
       "id": "tamper-test",
-      "title": "Tamper test \u2014 one signed field changed",
+      "title": "Tamper test — one signed field changed",
       "kind": "tamper-test",
       "level": "expected-invalid",
       "scope": "negative test against the Stripe test-mode record",
@@ -66,7 +66,7 @@
       "hostedVerifierExpiresAt": null,
       "expectedValid": false,
       "caveat": "The tampered copy must fail verification. This demonstrates tamper-evidence, not immutability or a valid provider action.",
-      "pageSha256": "0358dea83ab8079bb66e63c158f2c052d5fb41a2bbcca446eb514e7ce8033828",
+      "pageSha256": "972f7671c12477ebce112eaab5c33d980cbb7edf834d63190bc770b5890994c5",
       "jsonSha256": "0d0bd62c3e5bd0da5773bd490b2226e1e2a711e59c0459010e3ffeeeae97777e"
     }
   ]

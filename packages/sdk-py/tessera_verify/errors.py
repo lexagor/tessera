@@ -20,3 +20,13 @@ class TesseraHTTPError(TesseraError):
         super().__init__(message)
         self.status_code = status_code
         self.body = body
+
+
+class ApprovalRequiredError(TesseraError):
+    """Policy requires a human decision before the action can execute."""
+
+    def __init__(self, approval: dict[str, Any]) -> None:
+        action_id = approval.get("actionId", "unknown")
+        expires_at = approval.get("expiresAt", "unknown")
+        super().__init__(f"approval required for action {action_id} until {expires_at}")
+        self.approval = approval

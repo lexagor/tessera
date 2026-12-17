@@ -278,6 +278,14 @@ pub trait ApprovalStore: Send + Sync {
         tenant: &str,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<ApprovalRequest>, BrokerError>;
+    /// Drop terminal (approved/rejected/expired) holds older than `cutoff`. Pending holds are
+    /// never pruned. Holds carry the stored argument object, so retention bounds that data.
+    async fn prune_before(
+        &self,
+        _cutoff: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, BrokerError> {
+        Ok(0)
+    }
     async fn migrate(&self) -> Result<(), BrokerError> {
         Ok(())
     }
@@ -439,6 +447,27 @@ impl ApprovalStore for MemoryApprovals {
         expired.sort_by(|a, b| a.created_at.cmp(&b.created_at));
         Ok(expired)
     }
+
+    async fn prune_before(
+        &self,
+        cutoff: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64, BrokerError> {
+        let mut holds = self.lock()?;
+        let before = holds.len();
+        holds.retain(|_, request| {
+            if request.status.is_pending() {
+                return true;
+            }
+            let terminal_at = request
+                .decided_at
+                .as_deref()
+                .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+                .map(|at| at.with_timezone(&chrono::Utc))
+                .or_else(|| request.expires_at());
+            terminal_at.map(|at| at >= cutoff).unwrap_or(true)
+        });
+        Ok((before - holds.len()) as u64)
+    }
 }
 
 #[cfg(test)]
@@ -532,6 +561,20 @@ mod tests {
         let after = chrono::Utc::now() + chrono::Duration::minutes(16);
         assert!(request.is_actionable(before));
         assert!(!request.is_actionable(after));
+    }
+
+    #[tokio::test]
+    async fn retention_prunes_only_terminal_holds() {
+        let store = MemoryApprovals::new();
+        let mut decided = hold("act_done", 15);
+        decided.status = ApprovalStatus::Rejected;
+        decided.decided_at = Some((chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339());
+        store.put(decided).await.unwrap();
+        store.put(hold("act_pending", 15)).await.unwrap();
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(5);
+        assert_eq!(store.prune_before(cutoff).await.unwrap(), 1);
+        assert!(store.get("acme", "act_done").await.unwrap().is_none());
+        assert!(store.get("acme", "act_pending").await.unwrap().is_some());
     }
 
     #[tokio::test]

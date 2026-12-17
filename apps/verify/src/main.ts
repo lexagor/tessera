@@ -140,7 +140,7 @@ function renderTrust(
   });
   trustPanel.hidden = false;
   enforcement.hidden = false;
-  enforcement.className = `enforcement ${view.enforcement.level === "Level 1" ? "level-1" : view.enforcement.level === "Level 2" ? "level-2" : view.enforcement.level === "Policy denial" ? "denied" : "caller"}`;
+  enforcement.className = `enforcement ${view.enforcement.level === "Level 1" ? "level-1" : view.enforcement.level === "Level 2" ? "level-2" : view.enforcement.level === "Policy denial" ? "denied" : view.enforcement.level === "Unverified" ? "invalid" : "caller"}`;
   enforcement.textContent = view.enforcement.label;
   trustSummary.textContent = `${view.enforcement.detail} ${view.summary}`;
   trustFlow.innerHTML = view.entities
@@ -245,7 +245,7 @@ async function loadSample(): Promise<void> {
     $<HTMLInputElement>("chain-id").value = String(sample.domain.chainId);
     $<HTMLInputElement>("contract").value = sample.domain.verifyingContract;
   }
-  if (sample.expectedSigner) $<HTMLInputElement>("expected-signer").value = sample.expectedSigner;
+  $<HTMLInputElement>("expected-signer").value = sample.expectedSigner ?? "";
   input.value = JSON.stringify(sample, null, 2);
   verify();
 }
@@ -262,6 +262,9 @@ $<HTMLButtonElement>("clear").addEventListener("click", () => {
   input.value = "";
   result.hidden = true;
   trustPanel.hidden = true;
+  $<HTMLInputElement>("chain-id").value = "31337";
+  $<HTMLInputElement>("contract").value = "0x0000000000000000000000000000000000000000";
+  $<HTMLInputElement>("expected-signer").value = "";
   resetTamper();
 });
 $<HTMLInputElement>("file").addEventListener("change", async (event) => {
@@ -361,7 +364,7 @@ async function loadVerificationLink(token: string): Promise<void> {
       $<HTMLInputElement>("chain-id").value = String(body.domain.chainId);
       $<HTMLInputElement>("contract").value = body.domain.verifyingContract;
     }
-    if (body.signer) $<HTMLInputElement>("expected-signer").value = body.signer;
+    $<HTMLInputElement>("expected-signer").value = body.signer ?? "";
     input.value = JSON.stringify(currentProof, null, 2);
     verify();
   } catch (error) {
@@ -399,4 +402,32 @@ const linkToken = window.location.pathname.match(/^\/verify\/([^/]+)$/)?.[1];
 if (linkToken) void loadVerificationLink(linkToken);
 if (new URLSearchParams(window.location.search).get("sample") === "1") {
   loadSampleSafely();
+}
+
+// Mobile navigation: sync aria-expanded and dismiss on link, Escape, outside click, or resize.
+const mobileNav = document.querySelector<HTMLDetailsElement>(".mobile-nav");
+if (mobileNav) {
+  const summary = mobileNav.querySelector("summary");
+  const sync = () => summary?.setAttribute("aria-expanded", String(mobileNav.open));
+  mobileNav.addEventListener("toggle", sync);
+  sync();
+  mobileNav.querySelectorAll("a").forEach((link) => {
+    link.addEventListener("click", () => {
+      mobileNav.open = false;
+    });
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && mobileNav.open) {
+      mobileNav.open = false;
+      summary?.focus();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (mobileNav.open && event.target instanceof Node && !mobileNav.contains(event.target)) {
+      mobileNav.open = false;
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (window.innerWidth > 860 && mobileNav.open) mobileNav.open = false;
+  });
 }

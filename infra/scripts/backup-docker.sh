@@ -50,9 +50,13 @@ if [ -n "$ENCRYPTION_PASSPHRASE" ]; then
   BUNDLE="$BACKUP_DIR/tessera-backup-$STAMP.tar.gz"
   ENCRYPTED="$BUNDLE.enc"
   (cd "$BACKUP_DIR" && tar -czf "tessera-backup-$STAMP.tar.gz" "postgres-$STAMP.dump" "evidence-$STAMP.tar.gz")
-  BACKUP_ENCRYPTION_PASSPHRASE="$ENCRYPTION_PASSPHRASE" \
+  if ! BACKUP_ENCRYPTION_PASSPHRASE="$ENCRYPTION_PASSPHRASE" \
     openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
-      -pass env:BACKUP_ENCRYPTION_PASSPHRASE -in "$BUNDLE" -out "$ENCRYPTED"
+      -pass env:BACKUP_ENCRYPTION_PASSPHRASE -in "$BUNDLE" -out "$ENCRYPTED"; then
+    rm -f "$BUNDLE" "$ENCRYPTED"
+    echo "encryption failed; refusing to leave an unencrypted bundle" >&2
+    exit 1
+  fi
   rm -f "$BUNDLE"
   if [ "$ENCRYPTION_ONLY" = "1" ]; then
     rm -f "$BACKUP_DIR/postgres-$STAMP.dump" "$BACKUP_DIR/evidence-$STAMP.tar.gz"

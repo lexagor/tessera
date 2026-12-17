@@ -7,7 +7,7 @@ export function InvitePage() {
   const { token = "" } = useParams();
   const config = useQuery({ queryKey: ["auth-config"], queryFn: getAuthConfig, retry: false });
   return (
-    <div className="tf-login">
+    <main className="tf-login">
       <div className="tf-login-card">
         <p className="tf-kpi-label">Tessera invite</p>
         <h1>You're invited.</h1>
@@ -27,6 +27,6 @@ export function InvitePage() {
           Invite reference: <span className="tf-mono">{token.slice(0, 10)}…</span>
         </p>
       </div>
-    </div>
+    </main>
   );
 }

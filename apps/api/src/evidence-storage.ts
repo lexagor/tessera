@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 
 import { env } from "./env.js";
@@ -47,8 +47,13 @@ export class LocalEvidenceStorage implements EvidenceStorage {
 
   async put(key: string, data: Uint8Array): Promise<string> {
     const path = resolve(localRoot(), safeObjectKey(key));
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, data);
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    // Evidence archives are intentionally persisted as opaque bytes; the destination path is
+    // generated server-side and confined under EVIDENCE_DIR by safeObjectKey/localRoot.
+    // codeql[js/http-to-file-access]
+    await writeFile(path, data, { mode: 0o600 });
+    // writeFile only applies mode on creation; enforce it on overwrite too.
+    await chmod(path, 0o600);
     return path;
   }
 

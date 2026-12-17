@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from .errors import TesseraHTTPError, TesseraTransportError
+from .errors import ApprovalRequiredError, TesseraHTTPError, TesseraTransportError
 from .types import (
     AgentMetadataInput,
     AnchorBatch,
@@ -156,12 +156,15 @@ class TesseraClient:
             "authorityToken": payload.authority_token or self._config.authority_token,
         }
         body.update({key: value for key, value in optional.items() if value is not None})
-        data: dict[str, Any] = self._request(
+        response = self._request(
             "POST",
             "/v1/authorize",
             body,
             idempotency_key,
-        ).json()
+        )
+        data: dict[str, Any] = response.json()
+        if response.status_code == 202:
+            raise ApprovalRequiredError(data.get("approval") or {})
         return AuthorizeResult(
             decision=data["decision"],
             credential=_credential(data.get("credential")),

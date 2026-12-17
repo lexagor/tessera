@@ -37,6 +37,64 @@ function timestampRequest(digest: Buffer, nonce: bigint): Buffer {
   );
 }
 
+interface DerTlv {
+  tag: number;
+  start: number;
+  valueStart: number;
+  end: number;
+  next: number;
+}
+
+function readDerTlv(buffer: Buffer, offset: number, limit = buffer.length): DerTlv {
+  if (offset >= limit) throw new Error("TSA response is truncated");
+  const tag = buffer[offset]!;
+  if ((tag & 0x1f) === 0x1f) throw new Error("TSA response uses an unsupported DER tag");
+  let cursor = offset + 1;
+  if (cursor >= limit) throw new Error("TSA response is truncated");
+  let length = buffer[cursor++]!;
+  if (length & 0x80) {
+    const octets = length & 0x7f;
+    if (octets === 0 || octets > 4 || cursor + octets > limit) {
+      throw new Error("TSA response has an invalid DER length");
+    }
+    length = 0;
+    for (let i = 0; i < octets; i += 1) length = length * 256 + buffer[cursor++]!;
+  }
+  const valueStart = cursor;
+  const end = valueStart + length;
+  if (end > limit) throw new Error("TSA response has an invalid DER length");
+  return { tag, start: offset, valueStart, end, next: end };
+}
+
+/** Parse TimeStampResp and return the DER TimeStampToken only when PKIStatus is granted. */
+export function parseTimeStampResponse(buffer: Buffer): Buffer {
+  const outer = readDerTlv(buffer, 0);
+  if (outer.tag !== 0x30 || outer.next !== buffer.length) {
+    throw new Error("TSA response is not a DER TimeStampResp");
+  }
+  const statusInfo = readDerTlv(buffer, outer.valueStart, outer.end);
+  if (statusInfo.tag !== 0x30) throw new Error("TSA response is missing PKIStatusInfo");
+  const statusInt = readDerTlv(buffer, statusInfo.valueStart, statusInfo.end);
+  if (statusInt.tag !== 0x02) throw new Error("TSA response is missing PKIStatus");
+  const length = statusInt.end - statusInt.valueStart;
+  if (length < 1 || length > 4) throw new Error("TSA response has an invalid PKIStatus");
+  let status = 0;
+  for (let i = statusInt.valueStart; i < statusInt.end; i += 1) {
+    status = status * 256 + buffer[i]!;
+  }
+  if (status !== 0 && status !== 1) {
+    throw new Error(`TSA rejected the timestamp request (PKIStatus ${status})`);
+  }
+  if (statusInfo.next >= outer.end) {
+    throw new Error("TSA response does not include a timestamp token");
+  }
+  const token = readDerTlv(buffer, statusInfo.next, outer.end);
+  if (token.tag !== 0x30 || token.next !== outer.end) {
+    throw new Error("TSA response has a malformed timestamp token");
+  }
+  return buffer.subarray(token.start, token.end);
+}
+
 /**
  * Request an RFC 3161 timestamp for the canonical bytes of an Agent Receipt. The returned
  * value is the base64-encoded DER TimeStampToken to place in `action.trusted_timestamp`.
@@ -60,5 +118,7 @@ export async function requestTrustedTimestamp(
   if (!response.ok) {
     throw new Error(`TSA returned ${response.status}`);
   }
-  return Buffer.from(await response.arrayBuffer()).toString("base64");
+  const body = Buffer.from(await response.arrayBuffer());
+  if (body.length > 1_048_576) throw new Error("TSA response exceeded 1 MiB");
+  return parseTimeStampResponse(body).toString("base64");
 }

@@ -37,17 +37,17 @@ export function PublicVerifyPage() {
   });
 
   if (query.isLoading) {
-    return <div className="tf-login"><div className="tf-login-card">Verifying record…</div></div>;
+    return <main className="tf-login"><div className="tf-login-card">Verifying record…</div></main>;
   }
   if (query.isError || !query.data) {
     return (
-      <div className="tf-login">
+      <main className="tf-login">
         <div className="tf-login-card">
           <p className="tf-kpi-label">Tessera verification</p>
           <h1>Link unavailable</h1>
           <ErrorBanner message={query.error instanceof Error ? query.error.message : "This verification link is invalid or expired."} />
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -70,7 +70,7 @@ export function PublicVerifyPage() {
   );
 
   return (
-    <div className="tf-login" style={{ alignItems: "start", paddingTop: 48 }}>
+    <main className="tf-login" style={{ alignItems: "start", paddingTop: 48 }}>
       <div style={{ width: "min(920px, 100%)" }} className="tf-grid">
         <Card>
           <div className="tf-actions" style={{ justifyContent: "space-between" }}>
@@ -161,7 +161,7 @@ export function PublicVerifyPage() {
           </ul>
         </Card>
       </div>
-    </div>
+    </main>
   );
 }
 

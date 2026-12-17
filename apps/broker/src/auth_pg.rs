@@ -108,11 +108,15 @@ impl ApiKeyStore for PostgresApiKeyStore {
 
     async fn authenticate(&self, plaintext: &str) -> Result<Option<ApiKeyRecord>, BrokerError> {
         let hash = hash_key(plaintext);
-        let row = sqlx::query("SELECT * FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL")
-            .bind(&hash)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(map)?;
+        let row = sqlx::query(
+            "SELECT * FROM api_keys
+              WHERE key_hash = $1 AND revoked_at IS NULL
+                AND (expires_at IS NULL OR expires_at > now())",
+        )
+        .bind(&hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map)?;
         row.map(decode).transpose()
     }
 

@@ -2,6 +2,7 @@ const search = document.getElementById("doc-search");
 const sidebar = search?.closest(".sidebar");
 const list = sidebar?.querySelector("ul");
 const empty = sidebar?.querySelector(".doc-search-empty");
+const count = sidebar?.querySelector(".doc-search-count");
 let index = null;
 let loading = null;
 
@@ -32,6 +33,13 @@ function apply() {
     if (match) visible += 1;
   });
   if (empty) empty.hidden = !q || visible > 0;
+  if (count) {
+    count.textContent = q
+      ? visible === 0
+        ? "No matching docs."
+        : `${visible} matching doc${visible === 1 ? "" : "s"}`
+      : "";
+  }
 }
 
 function loadIndex() {
@@ -56,3 +64,27 @@ search?.addEventListener("input", () => {
   if (search.value.trim()) void loadIndex().then(apply);
 });
 search?.addEventListener("focus", () => void loadIndex());
+search?.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    search.value = "";
+    apply();
+    search.blur();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (!search || event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+  const target = event.target;
+  if (
+    target instanceof HTMLElement &&
+    (target.tagName === "INPUT" ||
+      target.tagName === "TEXTAREA" ||
+      target.tagName === "SELECT" ||
+      target.isContentEditable)
+  ) {
+    return;
+  }
+  event.preventDefault();
+  search.focus();
+  search.select();
+});

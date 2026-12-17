@@ -53,7 +53,7 @@ pub fn verify_receipt(
     let payload_hash = receipt::payload_hash_hex(receipt)?;
     let matches_expected = expected_signer.map(|e| recovered.eq_ignore_ascii_case(e));
     Ok(ReceiptVerification {
-        valid: true,
+        valid: matches_expected != Some(false),
         recovered,
         payload_hash,
         matches_expected,

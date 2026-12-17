@@ -6,9 +6,14 @@ export interface ProductionConfigInput {
   OIDC_CLIENT_ID?: string;
   OIDC_CLIENT_SECRET?: string;
   OIDC_REDIRECT_URI?: string;
+  OIDC_LOGOUT_URL?: string;
   OIDC_STATE_SECRET?: string;
+  BROKER_PUBLIC_URL?: string;
+  EMAIL_APP_URL?: string;
+  EVIDENCE_S3_ENDPOINT?: string;
   AUTH_DEV_MODE: boolean;
   COOKIE_SECURE?: string;
+  CONTROL_PLANE_RLS?: boolean;
   ALLOW_PRIVATE_WEBHOOKS: boolean;
   BROKER_DEMO_ALLOW: boolean;
   CONTROL_PLANE_ENC_KEY?: string;
@@ -71,6 +76,16 @@ export function productionConfigProblems(config: ProductionConfigInput): string[
   if (config.OIDC_REDIRECT_URI && !httpsUrl(config.OIDC_REDIRECT_URI)) {
     problems.push("OIDC_REDIRECT_URI must be an https URL in production");
   }
+  for (const name of [
+    "OIDC_LOGOUT_URL",
+    "BROKER_PUBLIC_URL",
+    "EMAIL_APP_URL",
+    "EVIDENCE_S3_ENDPOINT",
+  ] as const) {
+    if (config[name] && !httpsUrl(config[name])) {
+      problems.push(`${name} must be an https URL in production`);
+    }
+  }
   if (!config.OIDC_STATE_SECRET || config.OIDC_STATE_SECRET.length < 32) {
     problems.push("OIDC_STATE_SECRET must be at least 32 bytes in production");
   } else if (isDevSecret(config.OIDC_STATE_SECRET)) {
@@ -78,6 +93,9 @@ export function productionConfigProblems(config: ProductionConfigInput): string[
   }
 
   if (config.AUTH_DEV_MODE) problems.push("AUTH_DEV_MODE must be disabled in production");
+  if (!config.CONTROL_PLANE_RLS) {
+    problems.push("CONTROL_PLANE_RLS must be enabled in production");
+  }
   const secureCookie = config.COOKIE_SECURE?.trim().toLowerCase();
   if (secureCookie !== "1" && secureCookie !== "true") {
     problems.push("COOKIE_SECURE must be enabled in production");

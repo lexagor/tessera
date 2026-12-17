@@ -18,7 +18,8 @@ curl -fsS -b "tessera_session=..." \
 
 The export contains organization metadata, members, invites, environments, agents, the action
 read model, audit events, usage, and webhook endpoint metadata. It deliberately excludes
-secrets, broker keys, webhook signing secrets, and session tokens. Action and audit exports
+secrets, broker keys, webhook signing secrets, webhook URL paths/queries (redacted to host), and
+session tokens. Action and audit exports
 are capped at 10,000 rows; evidence packs remain the complete signed record.
 
 Export before requesting deletion. The API records an `org.exported` audit event.
@@ -62,7 +63,10 @@ it with `S3_PURGE_ACK=<bucket>`.
 
 4. Apply with the same environment plus `APPLY=1`.
 5. Remove the organization from backups according to the backup retention schedule.
-6. Record the purge in the operator change log with counts and date.
+6. If the broker has `ARCHIVE_DIR` / `ARCHIVE_REPLICA_DIR` configured, remove the tenant's
+   scheduled archives and integrity snapshots on those volumes as well; the purge script only
+   deletes control-plane rows, broker tenant rows, and local evidence objects.
+7. Record the purge in the operator change log with counts and date.
 
 The script does not delete the global user identities; membership and tenant data are removed.
 Backups can retain a copy until their retention window expires.
@@ -77,8 +81,10 @@ SELECT id, name, deletion_requested_at, deletion_scheduled_for
 
 `orgs.retention_days` defaults to 365 and can be set by an owner from 30–3650 days. It is a
 policy input for the operator's retention job; it is not an automatic hard-delete timer.
-Session and webhook-delivery cleanup are automatic. Evidence packs are not pruned by the API;
-the operator must apply the configured retention period.
+Session and webhook-delivery cleanup are automatic. The broker retention sweep also prunes
+terminal approval holds (including their stored argument objects), terminal anchors, and idle
+telemetry older than `RETENTION_DAYS`. Evidence packs are not pruned by the API; the operator
+must apply the configured retention period.
 
 ## Backups
 

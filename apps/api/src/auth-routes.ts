@@ -13,10 +13,12 @@ import {
   oidcCookieName,
   oidcCookieOptions,
   requireSession,
+  sessionCookieName,
   setSessionCookie,
   upsertOidcUser,
 } from "./auth.js";
 import { clientIp } from "./client-ip.js";
+import { sha256 } from "./crypto.js";
 import { trustedWriteOrigin } from "./csrf.js";
 import { db, withAdminContext } from "./db.js";
 import { cookieSecure, devAuthEnabled, env, isProduction, requireOidcConfig } from "./env.js";
@@ -90,6 +92,11 @@ authRoutes.get("/auth/dev-login", async (c) => {
     subject: "dev",
   });
   const membership = await findMembership(user.id);
+  // Rotate any previous session so a login never leaves an older session token valid.
+  const previousSession = getCookie(c, sessionCookieName());
+  if (previousSession) {
+    await db()`DELETE FROM sessions WHERE token_hash = ${sha256(previousSession)}`;
+  }
   const session = await createSession(user.id, membership?.org.id ?? null);
   setSessionCookie(c, session.token);
   return c.redirect(env.PUBLIC_BASE_URL);
@@ -104,15 +111,29 @@ authRoutes.get("/auth/callback", async (c) => {
   const stored = decodeOidcState(raw);
   if (!stored) return c.json({ error: "invalid OIDC state" }, 400);
   const params = client.callbackParams(c.req.url);
-  const tokenSet = await client.callback(config.redirectUri, params, {
-    state: stored.state,
-    nonce: stored.nonce,
-    code_verifier: stored.verifier,
-  });
+  let tokenSet;
+  try {
+    tokenSet = await client.callback(config.redirectUri, params, {
+      state: stored.state,
+      nonce: stored.nonce,
+      code_verifier: stored.verifier,
+    });
+  } catch (error) {
+    // Do not log the full error object: OIDC client errors can include provider responses.
+    console.error(
+      "OIDC callback rejected:",
+      error instanceof Error ? error.message.slice(0, 200) : "unknown error",
+    );
+    return c.json({ error: "OIDC callback could not be validated" }, 400);
+  }
   let claims = tokenSet.claims();
   if (!claims.email) {
-    const userinfo = await client.userinfo(tokenSet);
-    claims = { ...claims, ...userinfo };
+    try {
+      const userinfo = await client.userinfo(tokenSet);
+      claims = { ...claims, ...userinfo };
+    } catch {
+      return c.json({ error: "OIDC userinfo request failed" }, 400);
+    }
   }
   const email = typeof claims.email === "string" ? claims.email.toLowerCase() : null;
   if (!email) return c.json({ error: "OIDC response has no email" }, 400);
@@ -176,6 +197,11 @@ authRoutes.get("/auth/callback", async (c) => {
     throw error;
   }
   const membership = await findMembership(user.id);
+  // Rotate any previous session so a login never leaves an older session token valid.
+  const previousSession = getCookie(c, sessionCookieName());
+  if (previousSession) {
+    await db()`DELETE FROM sessions WHERE token_hash = ${sha256(previousSession)}`;
+  }
   const session = await createSession(user.id, membership?.org.id ?? null);
   setSessionCookie(c, session.token);
   return c.redirect(env.PUBLIC_BASE_URL);

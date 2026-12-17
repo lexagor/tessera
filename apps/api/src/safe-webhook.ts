@@ -30,19 +30,44 @@ function isPrivateIpv4(address: string): boolean {
   );
 }
 
-function mappedIpv4(address: string): string | null {
-  const lower = address.toLowerCase();
-  if (!lower.startsWith("::ffff:")) return null;
-  const tail = lower.slice("::ffff:".length);
-  if (isIP(tail) === 4) return tail;
-  const parts = tail.split(":");
-  if (parts.length !== 2) return null;
-  const high = Number.parseInt(parts[0] ?? "", 16);
-  const low = Number.parseInt(parts[1] ?? "", 16);
-  if (!Number.isInteger(high) || !Number.isInteger(low) || high > 0xffff || low > 0xffff) {
-    return null;
-  }
+function ipv4FromPair(high: number, low: number): string {
   return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
+}
+
+function ipv6Groups(address: string): number[] | null {
+  let input = address.toLowerCase();
+  if (input.includes("%")) input = input.slice(0, input.indexOf("%"));
+  // Normalize an embedded dotted IPv4 tail into two hex groups.
+  const v4Tail = input.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4Tail) {
+    const octets = v4Tail[1]!.split(".").map(Number);
+    if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+      return null;
+    }
+    const high = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const low = ((octets[2]! << 8) | octets[3]!).toString(16);
+    input = `${input.slice(0, -v4Tail[1]!.length)}${high}:${low}`;
+  }
+  const halves = input.split("::");
+  if (halves.length > 2) return null;
+  const parse = (part: string): number[] | null => {
+    if (!part) return [];
+    const groups = part.split(":");
+    const out: number[] = [];
+    for (const group of groups) {
+      if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+      out.push(Number.parseInt(group, 16));
+    }
+    return out;
+  };
+  const left = parse(halves[0] ?? "");
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parse(halves[1] ?? "");
+  if (!right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...Array(missing).fill(0), ...right];
 }
 
 /** True for loopback, private, link-local, metadata, documentation, multicast, or invalid IPs. */
@@ -51,19 +76,33 @@ export function isPrivateAddress(address: string): boolean {
   if (version === 4) return isPrivateIpv4(address);
   if (version !== 6) return true;
 
-  const lower = address.toLowerCase();
-  const mapped = mappedIpv4(lower);
-  if (mapped) return isPrivateIpv4(mapped);
-
-  return (
-    lower === "::" ||
-    lower === "::1" ||
-    lower.startsWith("fe80:") ||
-    lower.startsWith("fc") ||
-    lower.startsWith("fd") ||
-    lower.startsWith("ff") ||
-    lower.startsWith("2001:db8:")
-  );
+  const groups = ipv6Groups(address);
+  if (!groups) return true;
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
+    number, number, number, number, number, number, number, number,
+  ];
+  // :: and ::1
+  if (groups.every((group) => group === 0)) return true;
+  if (groups.slice(0, 7).every((group) => group === 0) && g7 === 1) return true;
+  // IPv4-mapped (::ffff:a.b.c.d) and IPv4-translated (::ffff:0:a.b.c.d) forms.
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) {
+    return isPrivateIpv4(ipv4FromPair(g6, g7));
+  }
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+    return isPrivateIpv4(ipv4FromPair(g6, g7));
+  }
+  // NAT64 (64:ff9b::/96) and 6to4 (2002::/16) embed an IPv4 destination.
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return isPrivateIpv4(ipv4FromPair(g6, g7));
+  }
+  if (g0 === 0x2002) return true;
+  // Teredo, documentation, unique-local, link-local, site-local, multicast.
+  if (g0 === 0x2001 && (g1 === 0x0000 || g1 === 0x0db8)) return true;
+  if ((g0 & 0xfe00) === 0xfc00) return true;
+  if ((g0 & 0xffc0) === 0xfe80) return true;
+  if ((g0 & 0xffc0) === 0xfec0) return true;
+  if ((g0 & 0xff00) === 0xff00) return true;
+  return false;
 }
 
 export function isPrivateHostname(hostname: string): boolean {

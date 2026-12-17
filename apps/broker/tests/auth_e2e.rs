@@ -281,7 +281,7 @@ async fn list_and_revoke_keys() {
         .create("acme", "test", None, Default::default())
         .await
         .unwrap();
-    let app = app(state(keys, false));
+    let app = app(state(keys.clone(), false));
     let bearer = format!("Bearer {key}");
 
     let resp = app
@@ -295,6 +295,27 @@ async fn list_and_revoke_keys() {
         )
         .await
         .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "listing keys is an operator action"
+    );
+
+    // With the operator token it succeeds.
+    let admin =
+        tessera_broker::http::app(state_with_admin(keys.clone(), false, Some("admin-test")));
+    let resp = admin
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/keys")
+                .header("authorization", &bearer)
+                .header("x-tessera-admin", "admin-test")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
@@ -302,12 +323,27 @@ async fn list_and_revoke_keys() {
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(value["items"].as_array().unwrap().len(), 1);
 
+    // Revocation also requires the operator token.
     let resp = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("DELETE")
                 .uri(format!("/v1/keys/{}", record.id))
                 .header("authorization", &bearer)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let resp = admin
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/v1/keys/{}", record.id))
+                .header("authorization", &bearer)
+                .header("x-tessera-admin", "admin-test")
                 .body(Body::empty())
                 .unwrap(),
         )

@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import {
   buildAgentReceipt,
-  canonicalAgentReceipt,
+  canonicalAgentReceiptForTimestamp,
   requestTrustedTimestamp,
   signAgentReceipt,
 } from "@tessera/agent-receipts";
@@ -42,7 +42,7 @@ import {
   slugify,
   uuid,
 } from "./crypto.js";
-import { db, withOrgContext } from "./db.js";
+import { db, withOrgContext, withOrgWriteLock } from "./db.js";
 import { env, verifyBaseUrl } from "./env.js";
 import { evidenceStorage } from "./evidence-storage.js";
 import { newScimToken } from "./scim.js";
@@ -76,14 +76,18 @@ const writeRateLimit = rateLimit({
     // Agent hot-path routes authenticate only by API key, so ignore any session cookie there.
     // Everything else is session-authenticated; ignore caller-supplied agent headers there so
     // a logged-in caller cannot rotate a fake header for a fresh bucket.
-    const apiKey = c.req.header("x-api-key") || c.req.header("authorization");
+    const apiKey = (
+      c.req.header("x-api-key") ||
+      c.req.header("authorization")?.replace(/^Bearer\s+/i, "") ||
+      ""
+    ).trim();
     if (agentWritePath.test(c.req.path)) {
       // The key prefix is already non-secret and stored for display, so it is a safe,
       // non-reversible-enough bucket identifier without keeping the full key in Redis.
       return apiKey ? `agent:${keyPrefix(apiKey)}` : `ip:${clientIp(c)}`;
     }
-    const session = getCookie(c, sessionCookieName());
-    if (session) return `session:${sha256(session)}`;
+    // Session-authenticated writes are bucketed per client IP: hashing an arbitrary,
+    // unverified cookie value would let an attacker rotate fake cookies for a fresh bucket.
     return `ip:${clientIp(c)}`;
   },
 });
@@ -148,6 +152,16 @@ async function currentEnvironment(
 
 function requestBody(c: any): Promise<unknown> {
   return c.req.json().catch(() => ({}));
+}
+
+/** Webhook URLs often embed bearer secrets (e.g. Slack incoming webhooks); keep only host. */
+function redactWebhookUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    return `${url.protocol}//${url.host}/…`;
+  } catch {
+    return "[invalid webhook url]";
+  }
 }
 
 // ── Public verification ─────────────────────────────────────────────────────
@@ -399,7 +413,10 @@ routes.get("/v1/org/export", requireRole("owner", "admin"), async (c) => {
     actions,
     auditLog: auditRows,
     usage,
-    webhooks: webhookRows,
+    webhooks: (webhookRows as Array<Record<string, unknown>>).map((row) => ({
+      ...row,
+      url: redactWebhookUrl(String(row.url ?? "")),
+    })),
     limits: {
       actions: 10000,
       actionsTruncated: actions.length >= 10000,
@@ -581,44 +598,49 @@ routes.post("/v1/invites", requireRole("owner", "admin"), async (c) => {
   if (!body.success) return fail(c, 400, "invalid_request", "Valid email and role are required");
   const email = body.data.email.toLowerCase();
   const plan = planFor(s.org.plan);
-  const seats = await db()`
-    SELECT (
-      (SELECT count(*) FROM memberships WHERE org_id = ${s.org.id}) +
-      (SELECT count(*) FROM invites
-        WHERE org_id = ${s.org.id} AND accepted_at IS NULL AND expires_at > now())
-    )::int AS total
-  `;
-  if (Number(seats[0]?.total ?? 0) >= plan.members) {
-    return fail(
-      c,
-      402,
-      "plan_limit_exceeded",
-      `The ${plan.name} plan includes ${plan.members} seats. Upgrade to invite more teammates.`,
-    );
-  }
-  const existing = await db()`
-    SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id
-     WHERE m.org_id = ${s.org.id} AND lower(u.email) = ${email}
-  `;
-  if (existing.length > 0) return fail(c, 409, "conflict", "That email is already a member");
-  const pendingInvite = await db()`
-    SELECT 1 FROM invites
-     WHERE org_id = ${s.org.id}
-       AND lower(email) = ${email}
-       AND accepted_at IS NULL
-       AND expires_at > now()
-  `;
-  if (pendingInvite.length > 0) {
-    return fail(c, 409, "conflict", "That email already has a pending invite");
-  }
   const token = randomToken(32);
   const id = uuid();
   const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
   const inviteUrl = `${env.PUBLIC_BASE_URL.replace(/\/$/, "")}/invite/${token}`;
-  await db()`
-    INSERT INTO invites (id, org_id, email, role, token_hash, expires_at)
-    VALUES (${id}, ${s.org.id}, ${email}, ${body.data.role}, ${sha256(token)}, ${expiresAt})
-  `;
+  const inviteFailure = await withOrgWriteLock(s.org.id, async () => {
+    const seats = await db()`
+      SELECT (
+        (SELECT count(*) FROM memberships WHERE org_id = ${s.org.id}) +
+        (SELECT count(*) FROM invites
+          WHERE org_id = ${s.org.id} AND accepted_at IS NULL AND expires_at > now())
+      )::int AS total
+    `;
+    if (Number(seats[0]?.total ?? 0) >= plan.members) {
+      return {
+        status: 402,
+        code: "plan_limit_exceeded",
+        message: `The ${plan.name} plan includes ${plan.members} seats. Upgrade to invite more teammates.`,
+      };
+    }
+    const existing = await db()`
+      SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id
+       WHERE m.org_id = ${s.org.id} AND lower(u.email) = ${email}
+    `;
+    if (existing.length > 0) {
+      return { status: 409, code: "conflict", message: "That email is already a member" };
+    }
+    const pendingInvite = await db()`
+      SELECT 1 FROM invites
+       WHERE org_id = ${s.org.id}
+         AND lower(email) = ${email}
+         AND accepted_at IS NULL
+         AND expires_at > now()
+    `;
+    if (pendingInvite.length > 0) {
+      return { status: 409, code: "conflict", message: "That email already has a pending invite" };
+    }
+    await db()`
+      INSERT INTO invites (id, org_id, email, role, token_hash, expires_at)
+      VALUES (${id}, ${s.org.id}, ${email}, ${body.data.role}, ${sha256(token)}, ${expiresAt})
+    `;
+    return null;
+  });
+  if (inviteFailure) return fail(c, inviteFailure.status, inviteFailure.code, inviteFailure.message);
   await audit({
     orgId: s.org.id,
     actorUserId: s.user.id,
@@ -654,6 +676,15 @@ routes.delete("/v1/invites/:id", requireRole("owner", "admin"), async (c) => {
   const result = await db()`
     DELETE FROM invites WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id}
   `;
+  if (result.count > 0) {
+    await audit({
+      orgId: s.org.id,
+      actorUserId: s.user.id,
+      action: "invite.revoked",
+      target: c.req.param("id"),
+      details: {},
+    });
+  }
   return c.json({ deleted: result.count > 0 });
 });
 
@@ -679,42 +710,55 @@ routes.post("/v1/environments", requireRole("owner", "admin"), async (c) => {
     .safeParse(await requestBody(c));
   if (!body.success) return fail(c, 400, "invalid_request", "Environment name is required");
   const plan = planFor(s.org.plan);
-  if ((await environmentCount(s.org.id)) >= plan.environments) {
-    return fail(
-      c,
-      402,
-      "plan_limit_exceeded",
-      `The ${plan.name} plan includes ${plan.environments} environments. Upgrade to add more.`,
-    );
-  }
   const slug = slugify(body.data.slug || body.data.name);
   const brokerTenant = `${s.org.slug}-${slug}`.slice(0, 120);
-  const existing = await db()`
-    SELECT 1 FROM environments WHERE org_id = ${s.org.id} AND slug = ${slug}
-  `;
-  if (existing.length > 0) return fail(c, 409, "conflict", "That environment already exists");
-  let encryptedKey: string | null = null;
-  let brokerKeyId: string | null = null;
-  try {
-    const brokerKey = await broker.createBrokerKey(brokerTenant, `${s.org.slug}/${slug}`);
-    if (brokerKey.key) encryptedKey = encryptSecret(brokerKey.key);
-    brokerKeyId = brokerKey.id;
-  } catch (error) {
-    if (!env.BROKER_DEMO_ALLOW) {
-      return fail(
-        c,
-        502,
-        "broker_error",
-        error instanceof Error ? error.message : "Could not provision broker tenant",
-      );
-    }
-  }
   const id = uuid();
-  const rows = await db()`
-    INSERT INTO environments (id, org_id, name, slug, broker_tenant, broker_key_enc, broker_key_id)
-    VALUES (${id}, ${s.org.id}, ${body.data.name}, ${slug}, ${brokerTenant}, ${encryptedKey}, ${brokerKeyId})
-    RETURNING id, name, slug, broker_tenant, created_at
-  `;
+  const created = await withOrgWriteLock(s.org.id, async () => {
+    if ((await environmentCount(s.org.id)) >= plan.environments) {
+      return {
+        error: {
+          status: 402,
+          code: "plan_limit_exceeded",
+          message: `The ${plan.name} plan includes ${plan.environments} environments. Upgrade to add more.`,
+        },
+      } as const;
+    }
+    const existing = await db()`
+      SELECT 1 FROM environments WHERE org_id = ${s.org.id} AND slug = ${slug}
+    `;
+    if (existing.length > 0) {
+      return {
+        error: { status: 409, code: "conflict", message: "That environment already exists" },
+      } as const;
+    }
+    let encryptedKey: string | null = null;
+    let brokerKeyId: string | null = null;
+    try {
+      const brokerKey = await broker.createBrokerKey(brokerTenant, `${s.org.slug}/${slug}`);
+      if (brokerKey.key) encryptedKey = encryptSecret(brokerKey.key);
+      brokerKeyId = brokerKey.id;
+    } catch (error) {
+      if (!env.BROKER_DEMO_ALLOW) {
+        return {
+          error: {
+            status: 502,
+            code: "broker_error",
+            message: error instanceof Error ? error.message : "Could not provision broker tenant",
+          },
+        } as const;
+      }
+    }
+    const rows = await db()`
+      INSERT INTO environments (id, org_id, name, slug, broker_tenant, broker_key_enc, broker_key_id)
+      VALUES (${id}, ${s.org.id}, ${body.data.name}, ${slug}, ${brokerTenant}, ${encryptedKey}, ${brokerKeyId})
+      RETURNING id, name, slug, broker_tenant, created_at
+    `;
+    return { row: rows[0] } as const;
+  });
+  if ("error" in created && created.error) {
+    return fail(c, created.error.status, created.error.code, created.error.message);
+  }
+  const rows = [created.row];
   await audit({
     orgId: s.org.id,
     actorUserId: s.user.id,
@@ -740,10 +784,24 @@ routes.delete("/v1/environments/:id", requireRole("owner"), async (c) => {
       console.error("broker key revocation failed", error);
     }
   }
+  const packRows = await db()`
+    SELECT object_key FROM evidence_packs
+     WHERE org_id = ${s.org.id} AND environment_id = ${c.req.param("id")}
+       AND object_key IS NOT NULL
+  `;
   const result = await db()`
     DELETE FROM environments WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id}
   `;
   if (result.count > 0) {
+    // The DB cascade removes the pack rows; also remove the stored archive objects so
+    // deleting an environment does not leave orphaned customer evidence on disk/S3.
+    for (const row of packRows) {
+      try {
+        await evidenceStorage().delete(String(row.object_key));
+      } catch (error) {
+        console.error("evidence object cleanup failed", error);
+      }
+    }
     await audit({
       orgId: s.org.id,
       actorUserId: s.user.id,
@@ -1301,7 +1359,7 @@ routes.get("/v1/actions/:actionId/agent-receipt", async (c) => {
   if (env.AGENT_RECEIPT_TSA_URL) {
     const trustedTimestamp = await requestTrustedTimestamp(
       env.AGENT_RECEIPT_TSA_URL,
-      canonicalAgentReceipt(credential),
+      canonicalAgentReceiptForTimestamp(credential),
     );
     credential = buildAgentReceipt({
       authorization: payload.authorization,
@@ -1703,7 +1761,7 @@ routes.post("/v1/reviews/:id/decision", requireRole("owner", "admin"), async (c)
 
 const approvalStatuses = ["pending", "approved", "rejected", "expired", "all"];
 
-routes.get("/v1/approvals", async (c) => {
+routes.get("/v1/approvals", requireRole("owner", "admin", "member"), async (c) => {
   const s = session(c);
   const environment = await currentEnvironment(c, s);
   if (!environment) return fail(c, 404, "not_found", "No environment");
@@ -1789,7 +1847,7 @@ routes.post("/v1/approvals/:actionId", requireRole("owner", "admin"), async (c) 
 
 const attestationProviders = ["stripe"] as const;
 
-routes.get("/v1/attestation-endpoints", async (c) => {
+routes.get("/v1/attestation-endpoints", requireRole("owner", "admin"), async (c) => {
   const s = session(c);
   const environment = await currentEnvironment(c, s);
   if (!environment) return c.json({ items: [] });
@@ -1885,7 +1943,7 @@ routes.delete(
   },
 );
 
-routes.get("/v1/attestation-events", async (c) => {
+routes.get("/v1/attestation-events", requireRole("owner", "admin"), async (c) => {
   const s = session(c);
   const environment = await currentEnvironment(c, s);
   if (!environment) return c.json({ items: [] });
@@ -2068,16 +2126,12 @@ routes.post("/v1/evidence-packs", requireRole("owner", "admin", "member"), async
       201,
     );
   } catch (error) {
+    console.error("evidence pack export failed", error);
     await db()`
       INSERT INTO evidence_packs (id, org_id, environment_id, status, filters, summary, created_by)
       VALUES (${id}, ${s.org.id}, ${environment.id}, 'failed', ${db().json(filters as never)}, ${db().json(summary as never)}, ${s.user.id})
     `;
-    return fail(
-      c,
-      502,
-      "broker_error",
-      error instanceof Error ? error.message : "Could not export evidence",
-    );
+    return fail(c, 502, "broker_error", "Could not export evidence");
   }
 });
 
@@ -2206,7 +2260,11 @@ routes.get("/v1/evidence-packs/:id/download", async (c) => {
 
 routes.get("/v1/billing", async (c) => {
   const s = session(c);
-  return c.json(await getBillingState(s.org.id));
+  const state = await getBillingState(s.org.id);
+  if (s.role !== "owner" && s.role !== "admin") {
+    return c.json({ ...state, customerId: null, subscriptionId: null });
+  }
+  return c.json(state);
 });
 
 routes.post("/v1/billing/checkout", requireRole("owner", "admin"), async (c) => {
@@ -2262,7 +2320,7 @@ routes.post("/v1/billing/portal", requireRole("owner", "admin"), async (c) => {
 
 // ── Webhooks ───────────────────────────────────────────────────────────────
 
-routes.get("/v1/webhooks", async (c) => {
+routes.get("/v1/webhooks", requireRole("owner", "admin"), async (c) => {
   const s = session(c);
   const rows = await db()`
     SELECT id, url, events, active, created_at
@@ -2292,7 +2350,7 @@ routes.post("/v1/webhooks", requireRole("owner", "admin"), async (c) => {
       actorUserId: s.user.id,
       action: "webhook.created",
       target: created.id,
-      details: { url: body.data.url, events: body.data.events },
+      details: { urlHost: redactWebhookUrl(body.data.url), events: body.data.events },
     });
     return c.json(
       {
@@ -2314,10 +2372,19 @@ routes.delete("/v1/webhooks/:id", requireRole("owner", "admin"), async (c) => {
   const result = await db()`
     DELETE FROM webhook_endpoints WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id}
   `;
+  if (result.count > 0) {
+    await audit({
+      orgId: s.org.id,
+      actorUserId: s.user.id,
+      action: "webhook.deleted",
+      target: c.req.param("id"),
+      details: {},
+    });
+  }
   return c.json({ deleted: result.count > 0 });
 });
 
-routes.get("/v1/webhook-deliveries", async (c) => {
+routes.get("/v1/webhook-deliveries", requireRole("owner", "admin"), async (c) => {
   const s = session(c);
   const rows = await db()`
     SELECT id, endpoint_id, event, status, attempts, last_error, created_at, delivered_at
@@ -2392,6 +2459,15 @@ routes.delete("/v1/verification-links/:id", requireRole("owner", "admin", "membe
     UPDATE verification_links SET revoked_at = now()
      WHERE id = ${c.req.param("id")} AND org_id = ${s.org.id} AND revoked_at IS NULL
   `;
+  if (result.count > 0) {
+    await audit({
+      orgId: s.org.id,
+      actorUserId: s.user.id,
+      action: "verification_link.revoked",
+      target: c.req.param("id"),
+      details: {},
+    });
+  }
   return c.json({ revoked: result.count > 0 });
 });
 

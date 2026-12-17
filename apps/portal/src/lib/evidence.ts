@@ -149,7 +149,21 @@ export interface SharedEvidencePack {
 }
 
 export function isEvidenceSummary(value: unknown): value is EvidenceSummary {
-  return Boolean(value && typeof value === "object" && (value as { version?: unknown }).version === 1);
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    candidate.version === 1 &&
+    typeof candidate.generatedAt === "string" &&
+    Boolean(candidate.window && typeof candidate.window === "object") &&
+    Boolean(candidate.readiness && typeof candidate.readiness === "object") &&
+    Boolean(candidate.inventory && typeof candidate.inventory === "object") &&
+    Boolean(candidate.scope && typeof candidate.scope === "object") &&
+    Array.isArray(candidate.frameworks) &&
+    Array.isArray(candidate.records) &&
+    Array.isArray(candidate.gaps) &&
+    Boolean(candidate.reviews && typeof candidate.reviews === "object") &&
+    Boolean(candidate.proof && typeof candidate.proof === "object")
+  );
 }
 
 export function readinessTone(status: string): "ok" | "warn" | "bad" {

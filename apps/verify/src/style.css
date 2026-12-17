@@ -245,6 +245,11 @@ input {
 .trust-panel h2 { color: #fff; font-size: 22px; }
 .trust-panel .eyebrow { color: var(--dark-muted); }
 .trust-panel .lede.small { color: var(--dark-muted); }
+.trust-panel .button { color: #fff; border-color: #3a3a3a; background: transparent; }
+.trust-panel .button:hover { color: #fff; background: #1c1c1c; border-color: #555; }
+.trust-panel .button.danger { color: #fb7185; border-color: rgba(251, 113, 133, .4); background: rgba(251, 113, 133, .08); }
+.trust-panel .button.danger:hover { color: #fda4af; background: rgba(251, 113, 133, .14); border-color: rgba(251, 113, 133, .55); }
+.trust-panel :focus-visible { outline-color: #fff; }
 .trust-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; }
 .trust-head > div { min-width: 0; }
 .trust-head > button { flex: 0 0 auto; }
@@ -276,7 +281,7 @@ input {
 .trust-flow { display: grid; gap: 0; margin: 20px 0 18px; }
 .trust-step { position: relative; display: grid; grid-template-columns: 26px 14px minmax(0, 1fr); gap: 9px; padding-bottom: 15px; }
 .trust-step:not(:last-child)::before { content: ""; position: absolute; left: 33px; top: 20px; bottom: 0; width: 1px; background: #303030; }
-.trust-index { color: #666; font: 9px/1.4 var(--mono); text-align: right; padding-top: 3px; }
+.trust-index { color: var(--dark-muted); font: 9px/1.4 var(--mono); text-align: right; padding-top: 3px; }
 .trust-marker { position: relative; z-index: 1; width: 9px; height: 9px; margin-top: 3px; margin-left: 2px; border: 2px solid #3a3a3a; border-radius: 50%; background: var(--dark); }
 .trust-step.valid .trust-marker { border-color: var(--accent-bright); background: var(--accent-bright); box-shadow: 0 0 0 4px rgba(94, 233, 160, .08); }
 .trust-step.warning .trust-marker { border-color: #fbbf24; background: #fbbf24; }
@@ -383,4 +388,5 @@ input {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.enforcement.denied { color: var(--bad); border-color: rgba(200, 30, 30, .35); background: rgba(200, 30, 30, .05); }
+.enforcement.denied,
+.enforcement.invalid { color: #fb7185; border-color: rgba(251, 113, 133, .38); background: rgba(251, 113, 133, .08); }

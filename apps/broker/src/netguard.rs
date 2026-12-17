@@ -124,18 +124,19 @@ impl EgressGuard {
         }
     }
 
-    /// When strict egress is enabled, also reject DNS resolutions to private/reserved space.
-    /// This closes the common "public allowlisted hostname resolves inside the network" case.
+    /// Refuse private/reserved DNS resolutions (unless `allow_private`) and, when strict
+    /// egress is enabled, require the host to be allowlisted. This closes the common
+    /// "public hostname resolves inside the network" SSRF case for tenant-supplied URLs.
     pub async fn check_resolved(&self, url: &str) -> Result<(), BrokerError> {
         self.check(url)?;
-        if !self.is_enabled() {
-            return Ok(());
-        }
         let (host, port) = host_of(url)?;
         if !self.allow_private && is_private_or_local(&host) {
             return Err(BrokerError::Invalid(format!(
                 "egress to '{host}' resolves to private space"
             )));
+        }
+        if !self.is_enabled() && self.allow_private {
+            return Ok(());
         }
         let default_port = if url.starts_with("https://") { 443 } else { 80 };
         let port = port
@@ -254,36 +255,146 @@ fn split_host_port(authority: &str) -> Result<(String, Option<String>), BrokerEr
 }
 
 fn private_ipv4(ip: [u8; 4]) -> bool {
-    let [a, b, ..] = ip;
+    let [a, b, c, _] = ip;
     a == 0
         || a == 10
         || a == 127
+        || (a == 100 && (64..=127).contains(&b))
         || (a == 169 && b == 254)
         || (a == 172 && (16..=31).contains(&b))
         || (a == 192 && b == 168)
-        || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        || a >= 224
+}
+
+fn parse_ipv6(host: &str) -> Option<[u16; 8]> {
+    let mut input = host.to_ascii_lowercase();
+    if let Some(index) = input.find('%') {
+        input.truncate(index);
+    }
+    // Convert an embedded dotted IPv4 tail into two hex groups.
+    if let Some(last_colon) = input.rfind(':') {
+        let tail = &input[last_colon + 1..];
+        if tail.contains('.') {
+            let ip = parse_ipv4(tail)?;
+            let high = ((ip[0] as u16) << 8) | ip[1] as u16;
+            let low = ((ip[2] as u16) << 8) | ip[3] as u16;
+            input = format!("{}:{:x}:{:x}", &input[..last_colon], high, low);
+        }
+    }
+    let mut halves = input.split("::");
+    let left = halves.next()?;
+    let right = halves.next();
+    if halves.next().is_some() {
+        return None;
+    }
+    let parse_groups = |part: &str| -> Option<Vec<u16>> {
+        if part.is_empty() {
+            return Some(Vec::new());
+        }
+        part.split(':')
+            .map(|group| {
+                if group.is_empty() || group.len() > 4 {
+                    None
+                } else {
+                    u16::from_str_radix(group, 16).ok()
+                }
+            })
+            .collect()
+    };
+    let left_groups = parse_groups(left)?;
+    let groups = match right {
+        None => {
+            if left_groups.len() != 8 {
+                return None;
+            }
+            left_groups
+        }
+        Some(right) => {
+            let right_groups = parse_groups(right)?;
+            let missing = 8usize.checked_sub(left_groups.len() + right_groups.len())?;
+            if missing == 0 {
+                return None;
+            }
+            let mut out = left_groups;
+            out.extend(std::iter::repeat_n(0u16, missing));
+            out.extend(right_groups);
+            out
+        }
+    };
+    if groups.len() != 8 {
+        return None;
+    }
+    let arr: [u16; 8] = groups.try_into().ok()?;
+    Some(arr)
+}
+
+fn private_ipv6(groups: [u16; 8]) -> bool {
+    let [g0, g1, g2, g3, g4, g5, g6, g7] = groups;
+    if groups.iter().all(|group| *group == 0) {
+        return true;
+    }
+    if groups[..7].iter().all(|group| *group == 0) && g7 == 1 {
+        return true;
+    }
+    // IPv4-mapped (::ffff:a.b.c.d) and IPv4-translated (::ffff:0:a.b.c.d).
+    if g0 == 0 && g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 0xffff {
+        return private_ipv4([
+            (g6 >> 8) as u8,
+            (g6 & 0xff) as u8,
+            (g7 >> 8) as u8,
+            (g7 & 0xff) as u8,
+        ]);
+    }
+    if g0 == 0 && g1 == 0 && g2 == 0 && g3 == 0 && g4 == 0xffff && g5 == 0 {
+        return private_ipv4([
+            (g6 >> 8) as u8,
+            (g6 & 0xff) as u8,
+            (g7 >> 8) as u8,
+            (g7 & 0xff) as u8,
+        ]);
+    }
+    // NAT64 (64:ff9b::/96) and 6to4 (2002::/16) embed an IPv4 destination.
+    if g0 == 0x0064 && g1 == 0xff9b && g2 == 0 && g3 == 0 && g4 == 0 && g5 == 0 {
+        return private_ipv4([
+            (g6 >> 8) as u8,
+            (g6 & 0xff) as u8,
+            (g7 >> 8) as u8,
+            (g7 & 0xff) as u8,
+        ]);
+    }
+    if g0 == 0x2002 {
+        return true;
+    }
+    // Teredo, documentation, unique-local, link-local, site-local, multicast.
+    if g0 == 0x2001 && (g1 == 0x0000 || g1 == 0x0db8) {
+        return true;
+    }
+    (g0 & 0xfe00) == 0xfc00
+        || (g0 & 0xffc0) == 0xfe80
+        || (g0 & 0xffc0) == 0xfec0
+        || (g0 & 0xff00) == 0xff00
 }
 
 fn is_private_or_local(host: &str) -> bool {
-    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".internal") {
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    if normalized == "localhost"
+        || normalized.ends_with(".localhost")
+        || normalized.ends_with(".internal")
+        || normalized.ends_with(".local")
+    {
         return true;
     }
-    if let Some(ip) = parse_ipv4(host) {
+    if let Some(ip) = parse_ipv4(&normalized) {
         return private_ipv4(ip);
     }
-    // IPv6 literal (already de-bracketed), including IPv4-mapped forms.
-    if host.contains(':') {
-        let lower = host.to_ascii_lowercase();
-        if let Some(mapped) = lower.strip_prefix("::ffff:") {
-            if let Some(ip) = parse_ipv4(mapped) {
-                return private_ipv4(ip);
-            }
-        }
-        return lower == "::1"
-            || lower.starts_with("fe80:")
-            || lower.starts_with("fc")
-            || lower.starts_with("fd")
-            || lower == "::";
+    if normalized.contains(':') {
+        return parse_ipv6(&normalized).map(private_ipv6).unwrap_or(true);
     }
     false
 }
@@ -338,6 +449,11 @@ mod tests {
             "http://192.168.1.10",
             "http://172.16.5.5",
             "http://[::1]:8545",
+            "http://[::ffff:7f00:1]:8545",
+            "http://[::ffff:0:7f00:1]:8545",
+            "http://[64:ff9b::7f00:1]:8545",
+            "http://[2002:7f00:1::]:8545",
+            "http://[fec0::1]:8545",
             "http://metadata.google.internal",
         ] {
             assert!(strict().validate(bad).is_err(), "{bad} must be rejected");

@@ -80,11 +80,17 @@ export async function assertControlPlaneRlsPolicies(): Promise<void> {
 /** Production must not run the control plane as a Postgres superuser. */
 export async function assertProductionDatabaseRole(): Promise<void> {
   if (!isProduction) return;
-  const rows = await db()`SELECT current_user, current_setting('is_superuser') AS is_superuser`;
-  const role = rows[0] as { current_user?: string; is_superuser?: string } | undefined;
-  if (role?.is_superuser === "on") {
+  const rows = await db()`
+    SELECT current_user,
+           current_setting('is_superuser') AS is_superuser,
+           COALESCE((SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user), false) AS bypassrls
+  `;
+  const role = rows[0] as
+    | { current_user?: string; is_superuser?: string; bypassrls?: boolean }
+    | undefined;
+  if (role?.is_superuser === "on" || role?.bypassrls === true) {
     throw new Error(
-      `DATABASE_URL user '${role.current_user ?? "unknown"}' is a Postgres superuser; use the non-superuser tessera_app role`,
+      `DATABASE_URL user '${role.current_user ?? "unknown"}' can bypass RLS (superuser or BYPASSRLS); use the non-superuser tessera_app role`,
     );
   }
 }
@@ -114,6 +120,13 @@ export async function withOrgWriteLock<T>(orgId: string, fn: () => Promise<T>): 
     return fn();
   }
   return db().begin(async (tx) => {
+    if (controlPlaneRlsEnabled) {
+      await tx`
+        SELECT set_config('app.rls', '1', true),
+               set_config('app.org_id', ${orgId}, true),
+               set_config('app.admin', '0', true)
+      `;
+    }
     await tx`SELECT pg_advisory_xact_lock(hashtext(${orgId})::bigint)`;
     return transactionScope.run(tx as unknown as Sql, fn);
   }) as unknown as Promise<T>;

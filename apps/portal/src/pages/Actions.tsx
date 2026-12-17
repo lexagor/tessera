@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 
@@ -73,6 +73,12 @@ export function ActionsPage() {
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
 
+  const scopeKey = JSON.stringify([environmentId, agentId, tool, decision, outcome, view, range]);
+  const scopeRef = useRef(scopeKey);
+  useEffect(() => {
+    scopeRef.current = scopeKey;
+  }, [scopeKey]);
+
   useEffect(() => {
     setSaved(loadSavedViews(environmentId));
     // A cursor belongs to the previous environment's result set; carrying it over would
@@ -99,7 +105,15 @@ export function ActionsPage() {
       const result = await api<{ items: ActionSummary[]; nextCursor: string | null }>(
         `/v1/actions?${params.toString()}`,
       );
-      setPages((current) => (cursor ? [...current, ...result.items] : result.items));
+      // Ignore a response from a scope the user already navigated away from, and dedupe
+      // pages so a refetch of the same cursor cannot append duplicate rows.
+      if (scopeRef.current === scopeKey) {
+        setPages((current) => {
+          if (!cursor) return result.items;
+          const seen = new Set(current.map((item) => item.actionId));
+          return [...current, ...result.items.filter((item) => !seen.has(item.actionId))];
+        });
+      }
       return result;
     },
   });
@@ -219,6 +233,7 @@ export function ActionsPage() {
         <div className="tf-actions" style={{ marginBottom: 14 }}>
           <input
             className="tf-input"
+            aria-label="Filter by agent"
             style={{ maxWidth: 200 }}
             placeholder="Filter agent"
             value={agentId}
@@ -226,6 +241,7 @@ export function ActionsPage() {
           />
           <input
             className="tf-input"
+            aria-label="Filter by tool"
             style={{ maxWidth: 220 }}
             placeholder="Filter tool"
             value={tool}
@@ -233,6 +249,7 @@ export function ActionsPage() {
           />
           <select
             className="tf-select"
+            aria-label="Filter by decision"
             style={{ maxWidth: 150 }}
             value={decision}
             onChange={(event) => updateFilter("decision", event.target.value)}
@@ -243,6 +260,7 @@ export function ActionsPage() {
           </select>
           <select
             className="tf-select"
+            aria-label="Filter by outcome"
             style={{ maxWidth: 150 }}
             value={outcome}
             onChange={(event) => updateFilter("outcome", event.target.value)}
@@ -305,7 +323,7 @@ export function ActionsPage() {
                   : "Instrument an action or widen the time range. The first action from an agent key will appear here."}
           </EmptyState>
         ) : (
-          <div className="tf-table-wrap">
+          <div className="tf-table-wrap" tabIndex={0} role="region" aria-label="Actions table">
           <table className="tf-table">
             <thead>
               <tr>

@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
@@ -9,6 +10,7 @@ OFFSITE_DIR="${BACKUP_OFFSITE_DIR:-}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
 pg_dump "$DATABASE_URL" --format=custom --no-owner --file="$BACKUP_DIR/postgres-$STAMP.dump"
 
 if [ -d "$EVIDENCE_DIR" ]; then
@@ -21,11 +23,14 @@ if [ -n "$OFFSITE_DIR" ]; then
   if [ -f "$BACKUP_DIR/evidence-$STAMP.tar.gz" ]; then
     cp "$BACKUP_DIR/evidence-$STAMP.tar.gz" "$OFFSITE_DIR/"
   fi
-  if command -v sha256sum >/dev/null 2>&1; then
-    (cd "$OFFSITE_DIR" && sha256sum ./* > SHA256SUMS)
-  else
-    (cd "$OFFSITE_DIR" && shasum -a 256 ./* > SHA256SUMS)
-  fi
+  (
+    cd "$OFFSITE_DIR"
+    rm -f SHA256SUMS
+    for f in postgres-*.dump evidence-*.tar.gz; do
+      [ -f "$f" ] || continue
+      if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f"; else shasum -a 256 "$f"; fi
+    done > SHA256SUMS
+  )
 fi
 
 find "$BACKUP_DIR" -type f \( -name 'postgres-*.dump' -o -name 'evidence-*.tar.gz' \) \

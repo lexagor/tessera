@@ -1,6 +1,6 @@
 [project]
 name = "tessera-verify"
-version = "0.1.2"
+version = "0.1.4"
 description = "Tessera Python SDK — broker ephemeral credentials for agent tool calls"
 readme = "README.md"
 license = { text = "Apache-2.0" }

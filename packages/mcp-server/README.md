@@ -52,6 +52,8 @@ node packages/mcp-server/dist/cli.js
 The process speaks MCP JSON-RPC 2.0 over stdio (newline-delimited messages) and writes nothing
 but protocol responses to stdout. `--help` and `--version` print CLI information.
 
+For Cline one-click setup, see [`llms-install.md`](../../llms-install.md).
+
 ### Docker
 
 The repository root `Dockerfile` builds this server with no secrets:

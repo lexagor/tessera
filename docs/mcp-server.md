@@ -43,6 +43,8 @@ The process speaks MCP JSON-RPC 2.0 over stdio (newline-delimited messages). It 
 `initialize`, `ping`, `tools/list`, `tools/call`, and returns empty `resources/list` and
 `prompts/list` results. Diagnostics go to stderr; stdout carries only protocol responses.
 
+For Cline one-click setup, see [`llms-install.md`](../llms-install.md).
+
 MCP client configuration:
 
 ```json

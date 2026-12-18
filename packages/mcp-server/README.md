@@ -1,6 +1,6 @@
 # @tessera-verify/mcp-server
 
-[![Tessera MCP server on Glama](https://glama.ai/mcp/servers/lexagor/tessera/badges/score.svg)](https://glama.ai/mcp/servers/lexagor/tessera)
+[![Tessera MCP server on Glama](https://glama.ai/mcp/servers/lexagor/tessera/badges/score.svg)](https://glama.ai/mcp/servers/lexagor/tessera) [![TDQS: A · 4.4/5.0](https://img.shields.io/badge/TDQS-A%20%C2%B7%204.4%2F5.0-brightgreen)](https://glama.ai/mcp/servers/lexagor/tessera)
 
 Standalone MCP server that exposes offline Tessera receipt verification tools. It needs no
 broker, no network access, and no credentials. Every tool is read-only and returns deterministic
@@ -10,6 +10,8 @@ This package is the verifier side of MCP. For brokering live tool calls through 
 and credentials, use [`@tessera-verify/mcp-adapter`](../mcp-adapter/README.md) instead.
 
 ## Glama
+
+[![TDQS: A · 4.4/5.0](https://img.shields.io/badge/TDQS-A%20%C2%B7%204.4%2F5.0-brightgreen)](https://glama.ai/mcp/servers/lexagor/tessera)
 
 The server is listed on [Glama](https://glama.ai/mcp/servers/lexagor/tessera). On the listing you
 can browse the server's tools and check its quality score, and test it online using

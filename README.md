@@ -113,7 +113,7 @@ diff, and writes a summary table. See [`docs/github-action.md`](docs/github-acti
 
 ## MCP server
 
-[![Tessera MCP server on Glama](https://glama.ai/mcp/servers/lexagor/tessera/badges/score.svg)](https://glama.ai/mcp/servers/lexagor/tessera)
+[![Tessera MCP server on Glama](https://glama.ai/mcp/servers/lexagor/tessera/badges/score.svg)](https://glama.ai/mcp/servers/lexagor/tessera) [![TDQS: A · 4.4/5.0](https://img.shields.io/badge/TDQS-A%20%C2%B7%204.4%2F5.0-brightgreen)](https://glama.ai/mcp/servers/lexagor/tessera)
 
 `@tessera-verify/mcp-server` is a standalone stdio MCP server for offline verification of Tessera
 receipts. It exposes `verify_receipt`, `verify_action`, `verify_chain`, and `hash_receipt` with no

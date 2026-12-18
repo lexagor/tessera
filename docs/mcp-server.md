@@ -77,7 +77,9 @@ Streamable-HTTP gateway; the server itself has no listening port.
 
 The listing is live at <https://glama.ai/mcp/servers/lexagor/tessera>. On Glama you can browse the
 server's tools and check its quality score, and test it online using
-[MCP Inspector](https://glama.ai/mcp/inspector).
+[MCP Inspector](https://glama.ai/mcp/inspector). Glama's Tool Definition Quality Score for the
+server is **TDQS: A (4.4/5.0)** across its four tools:
+[![TDQS: A · 4.4/5.0](https://img.shields.io/badge/TDQS-A%20%C2%B7%204.4%2F5.0-brightgreen)](https://glama.ai/mcp/servers/lexagor/tessera)
 
 ## Guarantees and limits
 

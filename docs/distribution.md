@@ -12,8 +12,9 @@ Current status:
 | `@tessera-verify/sdk-ts` | 0.1.3 live | published; 0.1.2 deprecated |
 | `@tessera-verify/langchain` | 0.1.3 live | published; 0.1.2 deprecated |
 | `@tessera-verify/mcp-adapter` | 0.1.3 live | published; 0.1.2 deprecated |
-| `@tessera-verify/mcp-server` | 0.1.3 | new in this release; staged by tag workflow |
+| `@tessera-verify/mcp-server` | 0.1.3 live | published; MCP Registry `io.github.lexagor/tessera` |
 | `tessera-verify` (Python) | 0.1.2 live | published on PyPI |
+| `tessera-verify-pydantic-ai` (Python) | 0.1.0 | source package; publish to PyPI (renamed from `tessera-pydantic-ai` to avoid collision) |
 
 ## 1. Public repository
 
@@ -24,9 +25,9 @@ git push -u origin main
 
 ## 2. npm packages
 
-The `@tessera-verify` scope must exist. `receipt-schema`, `verify`, `sdk-ts`, `langchain`, and
-`mcp-adapter` are published under it; `mcp-server` is the new package in this release.
-`agent-receipts` remains internal until renamed. Build and dry-run first:
+The `@tessera-verify` scope must exist. `receipt-schema`, `verify`, `sdk-ts`, `langchain`,
+`mcp-adapter`, and `mcp-server` are published under it. `agent-receipts` remains internal until
+renamed. Build and dry-run first:
 
 ```bash
 pnpm install
@@ -50,8 +51,9 @@ versions with 2FA from npmjs.com or `npm stage approve <stage-id>`.
 
 ## 3. Python / PyPI
 
-The Python distribution is `tessera-verify` (import `tessera_verify`). PyPI requires an API
-token with username `__token__`; account passwords are rejected.
+The Python SDK distribution is `tessera-verify` (import `tessera_verify`). The PydanticAI wrapper
+is `tessera-verify-pydantic-ai` (import `tessera_pydantic_ai`, source in `packages/pydantic-ai`).
+PyPI requires an API token with username `__token__`; account passwords are rejected.
 
 ```bash
 python -m pip install --upgrade build twine

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.lexagor/tessera",
+  "title": "Tessera",
+  "description": "Offline verification of Tessera signed action receipts over MCP.",
+  "repository": {
+    "url": "https://github.com/lexagor/tessera",
+    "source": "github"
+  },
+  "version": "0.1.3",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@tessera-verify/mcp-server",
+      "version": "0.1.3",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

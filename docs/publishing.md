@@ -59,6 +59,9 @@ PyPI no longer accepts account username/password authentication. Use an API toke
 
 Do not print the token or put it in shell history.
 
+The Python SDK distribution is `tessera-verify` (import `tessera_verify`). The PydanticAI wrapper
+is `tessera-verify-pydantic-ai` (import `tessera_pydantic_ai`, source in `packages/pydantic-ai`).
+
 ```bash
 python -m pip install --upgrade build twine
 python -m build packages/sdk-py
@@ -71,6 +74,14 @@ twine upload \
   packages/sdk-py/dist/tessera_verify-0.1.2-py3-none-any.whl \
   packages/sdk-py/dist/tessera_verify-0.1.2.tar.gz
 unset TWINE_PASSWORD
+```
+
+Build and publish the PydanticAI wrapper with the same token flow:
+
+```bash
+python -m build packages/pydantic-ai
+twine check packages/pydantic-ai/dist/*
+twine upload packages/pydantic-ai/dist/tessera_verify_pydantic_ai-0.1.0*
 ```
 
 The package is published as `tessera-verify`; consumers use `import tessera_verify`.
@@ -98,7 +109,24 @@ npm stage list
 npm stage approve <stage-id>
 ```
 
-The Python SDK is a separate wheel (`tessera-verify`) built from `packages/sdk-py`.
+The Python SDK is a separate wheel (`tessera-verify`) built from `packages/sdk-py`; the
+PydanticAI wrapper (`tessera-verify-pydantic-ai`) is built from `packages/pydantic-ai`.
+
+## MCP Registry
+
+`@tessera-verify/mcp-server` is published to the official MCP Registry as
+`io.github.lexagor/tessera`. The package carries the matching `mcpName` in
+`packages/mcp-server/package.json`, and `server.json` at the repository root describes the npm
+package and stdio transport.
+
+```bash
+mcp-publisher validate
+mcp-publisher login github
+mcp-publisher publish
+```
+
+The server name must match `mcpName`; GitHub authentication grants the `io.github.lexagor/*`
+namespace.
 
 ## Checklist
 

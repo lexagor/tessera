@@ -117,7 +117,8 @@ diff, and writes a summary table. See [`docs/github-action.md`](docs/github-acti
 
 `@tessera-verify/mcp-server` is a standalone stdio MCP server for offline verification of Tessera
 receipts. It exposes `verify_receipt`, `verify_action`, `verify_chain`, and `hash_receipt` with no
-broker, network access, or credentials required.
+broker, network access, or credentials required. It is published on npm at **0.1.3** and in the
+official MCP Registry as `io.github.lexagor/tessera`.
 
 - [Try it on Glama](https://glama.ai/mcp/servers/lexagor/tessera) — browse the server's tools,
   check its quality score, and test it online with [MCP Inspector](https://glama.ai/mcp/inspector).
@@ -128,10 +129,8 @@ broker, network access, or credentials required.
 
 Registry state:
 
-- `@tessera-verify/receipt-schema`, `verify`, `sdk-ts`, `langchain`, and `mcp-adapter` are live
-  on npm at **0.1.3**.
-- `@tessera-verify/mcp-server` is new in this release and is built and staged by the release
-  workflow; see [`docs/mcp-server.md`](docs/mcp-server.md) for source and Docker usage.
+- `@tessera-verify/receipt-schema`, `verify`, `sdk-ts`, `langchain`, `mcp-adapter`, and
+  `mcp-server` are live on npm at **0.1.3**.
 - npm **0.1.2** is deprecated because it was published with unresolved `workspace:*`
   dependencies. Install `0.1.3` or later.
 - `tessera-verify` (Python, import `tessera_verify`) is live on PyPI at **0.1.2**:
@@ -145,6 +144,8 @@ npm install @tessera-verify/receipt-schema
 npm install @tessera-verify/verify
 npm install @tessera-verify/sdk-ts
 npm install @tessera-verify/langchain
+npm install @tessera-verify/mcp-adapter
+npm install @tessera-verify/mcp-server
 ```
 
 - `@tessera-verify/receipt-schema` — receipt types, canonical hashing, EIP-712 definitions
@@ -153,6 +154,7 @@ npm install @tessera-verify/langchain
 - `@tessera-verify/langchain` — LangChain tool wrapper
 - `@tessera-verify/mcp-server` — standalone MCP server for offline receipt verification
 - `@tessera-verify/mcp-adapter` — MCP middleware for brokered tool calls
+- `tessera-verify-pydantic-ai` (Python, source in `packages/pydantic-ai`) — PydanticAI tool wrapper
 
 ## Performance
 

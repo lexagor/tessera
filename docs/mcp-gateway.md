@@ -23,7 +23,7 @@ Framework packages:
 
 - `@tessera-verify/vercel-ai` — `wrapVercelTool` / `wrapVercelTools` inject the scoped credential
   into Vercel AI SDK `execute(args, options)` as `options.tesseraCredential`.
-- `tessera-pydantic-ai` — `wrap_tool` / `create_wrapped_tool` for PydanticAI tool functions.
+- `tessera-verify-pydantic-ai` — `wrap_tool` / `create_wrapped_tool` for PydanticAI tool functions.
 
 
 ## Outbound HTTP proxy and per-tool metadata

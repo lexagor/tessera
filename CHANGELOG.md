@@ -10,6 +10,13 @@
   network calls, marks every tool read-only, and documents that `expectedSigner` is needed for
   authenticity and tamper detection. Includes a root `Dockerfile` and `glama.json` for Glama
   introspection, plus release-workflow build/pack/stage steps.
+- **Official MCP Registry metadata.** Added `server.json` and the matching
+  `mcpName: io.github.lexagor/tessera` to `@tessera-verify/mcp-server`; published to npm and the
+  official MCP Registry. The Glama listing is live with four discovered tools and TDQS A
+  (4.4/5.0).
+- **PydanticAI wrapper renamed.** The Python distribution is now
+  `tessera-verify-pydantic-ai` (import `tessera_pydantic_ai`) to avoid colliding with an
+  unrelated `tessera-pydantic-ai` package on PyPI; added package README and install docs.
 
 ### Fixed — verification, control plane, and public site
 

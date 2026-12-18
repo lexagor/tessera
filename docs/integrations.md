@@ -16,6 +16,7 @@ same action broker and policy engine that authorizes runtime calls.
 | OpenAI | API key | Preview |
 | Anthropic | API key | Preview |
 | LangChain | `@tessera-verify/langchain` SDK | SDK |
+| PydanticAI | `tessera-verify-pydantic-ai` Python package | SDK |
 
 Preview providers can be configured and governed today. Their production issuer adapter is not
 wired into the broker yet; local demo mode registers mock issuers so the end-to-end setup test

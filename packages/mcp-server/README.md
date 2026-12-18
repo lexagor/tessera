@@ -17,22 +17,21 @@ can browse the server's tools and check its quality score, and test it online us
 
 ## Install and run
 
-The package is included in the workspace release workflow. From a source checkout:
+```bash
+npm install @tessera-verify/mcp-server
+npx @tessera-verify/mcp-server
+```
+
+The package is also published to the official MCP Registry as `io.github.lexagor/tessera`
+(`server.json` at the repository root; `mcpName` in `package.json` matches it).
+
+From a source checkout:
 
 ```bash
 pnpm install
 pnpm --filter @tessera-verify/mcp-server build
 node packages/mcp-server/dist/cli.js
 ```
-
-Once published to npm:
-
-```bash
-npx @tessera-verify/mcp-server
-```
-
-The process speaks MCP JSON-RPC 2.0 over stdio (newline-delimited messages) and writes nothing
-but protocol responses to stdout. `--help` and `--version` print CLI information.
 
 ### MCP client configuration
 
@@ -46,6 +45,9 @@ but protocol responses to stdout. `--help` and `--version` print CLI information
   }
 }
 ```
+
+The process speaks MCP JSON-RPC 2.0 over stdio (newline-delimited messages) and writes nothing
+but protocol responses to stdout. `--help` and `--version` print CLI information.
 
 ### Docker
 

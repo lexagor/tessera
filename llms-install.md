@@ -12,7 +12,7 @@ credentials. All four tools are read-only.
 
 ```bash
 npx -y @tessera-verify/mcp-server --version
-# expected: 0.1.3
+# expected: 0.1.4
 ```
 
 ## Configure Cline

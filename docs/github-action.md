@@ -32,7 +32,7 @@ jobs:
 Pin `@main` to a tag or commit SHA in production workflows.
 
 ```yaml
-- uses: lexagor/tessera/.github/actions/verify@v0.1.3
+- uses: lexagor/tessera/.github/actions/verify@v0.1.4
 ```
 
 ## Inputs
@@ -43,7 +43,7 @@ Pin `@main` to a tag or commit SHA in production workflows.
 | `chain-id` | — | EIP-712 chain id, for files without an embedded `domain`. |
 | `contract` | — | EIP-712 verifying contract, for files without an embedded `domain`. |
 | `expected-signer` | — | Required signer address. Set this: it turns "the record is internally valid" into "this record was produced by the signer I trust". |
-| `version` | `0.1.3` | `@tessera-verify/verify` version to install. |
+| `version` | `0.1.4` | `@tessera-verify/verify` version to install. |
 | `node-version` | `22` | Node.js used to run the verifier. |
 | `fail-on-empty` | `true` | Fail when a pattern matches no files, so a path typo cannot silently pass. |
 | `summary` | `true` | Write a result table to the job summary. |

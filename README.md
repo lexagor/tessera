@@ -122,6 +122,8 @@ official MCP Registry as `io.github.lexagor/tessera`.
 
 - [Try it on Glama](https://glama.ai/mcp/servers/lexagor/tessera) — browse the server's tools,
   check its quality score, and test it online with [MCP Inspector](https://glama.ai/mcp/inspector).
+- [Official MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.lexagor/tessera) —
+  metadata for `io.github.lexagor/tessera`.
 - [Read the docs](docs/mcp-server.md) and [package README](packages/mcp-server/README.md) for
   client configuration and Docker usage.
 

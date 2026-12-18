@@ -58,7 +58,8 @@ MCP client configuration:
 
 The package is published on npm at `0.1.3` and to the official MCP Registry as
 `io.github.lexagor/tessera` (`server.json` at the repository root, with the matching `mcpName`
-in `packages/mcp-server/package.json`).
+in `packages/mcp-server/package.json`). Registry entry:
+<https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.lexagor/tessera>.
 
 ## Docker and Glama
 

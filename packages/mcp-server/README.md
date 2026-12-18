@@ -23,7 +23,8 @@ npx @tessera-verify/mcp-server
 ```
 
 The package is also published to the official MCP Registry as `io.github.lexagor/tessera`
-(`server.json` at the repository root; `mcpName` in `package.json` matches it).
+(`server.json` at the repository root; `mcpName` in `package.json` matches it). Registry entry:
+<https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.lexagor/tessera>.
 
 From a source checkout:
 

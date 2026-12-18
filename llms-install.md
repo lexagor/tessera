@@ -42,8 +42,10 @@ only protocol responses to stdout.
 - `verify_chain` — verify a hash-linked receipt chain.
 - `hash_receipt` — compute a receipt's canonical payload hash.
 
-All tools accept `domain` (`chainId`, `verifyingContract`) and optional `expectedSigner`. Supply
-`expectedSigner` when authenticity or tamper detection matters.
+The verification tools (`verify_receipt`, `verify_action`, `verify_chain`) accept `domain`
+(`chainId`, `verifyingContract`) and optional `expectedSigner`. Supply `expectedSigner` when
+authenticity or tamper detection matters. `hash_receipt` accepts only `receipt`; it computes the
+canonical payload hash and does not verify a signature.
 
 ## Links
 

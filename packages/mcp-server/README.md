@@ -82,11 +82,12 @@ The container uses stdio. Do not publish a port for stdio mode.
   links, and single-signer consistency.
 - `hash_receipt` computes `keccak256(canonicalize(receipt without signature))`.
 
-All tools accept `domain.chainId` (non-negative integer) and `domain.verifyingContract`
-(`0x`-prefixed 20-byte address). `expectedSigner` is optional, but supply it when you need
-tamper detection or authenticity: without it, a changed single receipt can still recover to a
-different signer address, and a pair or chain signed by another key can still be internally
-consistent.
+The verification tools accept `domain.chainId` (non-negative integer) and
+`domain.verifyingContract` (`0x`-prefixed 20-byte address), plus optional `expectedSigner`.
+`hash_receipt` accepts only `receipt` and does not verify a signature. `expectedSigner` is
+optional, but supply it when you need tamper detection or authenticity: without it, a changed
+single receipt can still recover to a different signer address, and a pair or chain signed by
+another key can still be internally consistent.
 
 ## Example
 

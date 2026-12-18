@@ -1,6 +1,6 @@
 {
   "name": "@tessera-verify/cli",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Tessera developer CLI: policy tests and evidence utilities",
   "license": "Apache-2.0",
   "type": "module",

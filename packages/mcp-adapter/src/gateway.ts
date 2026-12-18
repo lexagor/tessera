@@ -118,7 +118,7 @@ export function createMcpGateway(options: McpGatewayOptions) {
         return reply({
           protocolVersion: String(request.params?.protocolVersion ?? "2025-06-18"),
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "tessera-mcp-gateway", version: "0.1.3" },
+          serverInfo: { name: "tessera-mcp-gateway", version: "0.1.4" },
         });
       }
       if (request.method === "notifications/initialized" || request.method === "notifications/cancelled") {

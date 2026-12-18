@@ -1,6 +1,6 @@
 {
   "name": "@tessera-verify/mcp-server",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "mcpName": "io.github.lexagor/tessera",
   "description": "Standalone MCP server for offline Tessera receipt verification",
   "license": "Apache-2.0",

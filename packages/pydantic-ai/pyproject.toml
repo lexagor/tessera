@@ -1,7 +1,9 @@
 [project]
-name = "tessera-pydantic-ai"
+name = "tessera-verify-pydantic-ai"
 version = "0.1.0"
 description = "PydanticAI tool wrapper that brokers every tool call through Tessera"
+readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.10"
 dependencies = ["tessera-verify>=0.1.2"]
 

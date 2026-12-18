@@ -73,6 +73,7 @@ Benchmarks: `pnpm bench:http`, `pnpm bench:concurrency`, `pnpm bench:verify`, `p
 | `packages/sdk-ts`, `sdk-py` | Client SDKs |
 | `packages/langchain`, `mcp-adapter` | Framework integrations |
 | `packages/mcp-server` | Standalone stdio MCP server for offline receipt verification |
+| `packages/pydantic-ai` | PydanticAI tool wrapper (Python) |
 | `packages/agent-receipts` | Export to Agent Receipts Protocol (W3C VC envelope) |
 | `packages/issuers` | Provider adapters: Stripe, AWS STS, GitHub, OAuth2 |
 | `contracts/receipts` | Foundry anchor contract |

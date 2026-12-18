@@ -24,6 +24,13 @@ hash is optional and `payload_hash` is accepted as an alias.
 
 ## Run
 
+Install from npm and run over stdio:
+
+```bash
+npm install @tessera-verify/mcp-server
+npx @tessera-verify/mcp-server
+```
+
 From a source checkout:
 
 ```bash
@@ -49,8 +56,10 @@ MCP client configuration:
 }
 ```
 
-The package is built and staged by the workspace release workflow; use the source command above
-until the first npm release containing it is approved.
+The package is published on npm at `0.1.3` and to the official MCP Registry as
+`io.github.lexagor/tessera` (`server.json` at the repository root, with the matching `mcpName`
+in `packages/mcp-server/package.json`). Registry entry:
+<https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.lexagor/tessera>.
 
 ## Docker and Glama
 

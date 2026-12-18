@@ -100,9 +100,11 @@ It builds npm tarballs and Python distributions, creates a GitHub Release with c
 `@tessera-verify/receipt-schema`, `@tessera-verify/verify`, `@tessera-verify/sdk-ts`,
 `@tessera-verify/langchain`, `@tessera-verify/mcp-adapter`, and `@tessera-verify/mcp-server` in
 the npm staged-publishing queue,
-and publishes `tessera-verify` to PyPI when `PYPI_TOKEN` is configured. Publishing steps are
-skipped when the corresponding repository secret is absent, so a release can be cut before
-external credentials are provisioned. A maintainer must approve the staged npm versions with 2FA:
+and publishes `tessera-verify` to PyPI when `PYPI_TOKEN` is configured, or when the repository
+variable `PYPI_TRUSTED_PUBLISHING` is set to `true` and the PyPI trusted publisher is configured
+for this repository. Publishing steps are skipped when neither is set, so a release can be cut
+before external credentials are provisioned and the GitHub Release is still created. A maintainer
+must approve the staged npm versions with 2FA:
 
 ```bash
 npm stage list

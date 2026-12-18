@@ -7,12 +7,12 @@ Current status:
 
 | Package | Version | Status |
 |---|---:|---|
-| `@tessera-verify/receipt-schema` | 0.1.3 live | published; 0.1.2 deprecated |
-| `@tessera-verify/verify` | 0.1.3 live | published; 0.1.2 deprecated |
-| `@tessera-verify/sdk-ts` | 0.1.3 live | published; 0.1.2 deprecated |
-| `@tessera-verify/langchain` | 0.1.3 live | published; 0.1.2 deprecated |
-| `@tessera-verify/mcp-adapter` | 0.1.3 live | published; 0.1.2 deprecated |
-| `@tessera-verify/mcp-server` | 0.1.3 live | published; MCP Registry `io.github.lexagor/tessera` |
+| `@tessera-verify/receipt-schema` | 0.1.4 live | published; 0.1.2 deprecated |
+| `@tessera-verify/verify` | 0.1.4 live | published; 0.1.2 deprecated |
+| `@tessera-verify/sdk-ts` | 0.1.4 live | published; 0.1.2 deprecated |
+| `@tessera-verify/langchain` | 0.1.4 live | published; 0.1.2 deprecated |
+| `@tessera-verify/mcp-adapter` | 0.1.4 live | published; 0.1.2 deprecated |
+| `@tessera-verify/mcp-server` | 0.1.4 live | published; MCP Registry `io.github.lexagor/tessera` |
 | `tessera-verify` (Python) | 0.1.2 live | published on PyPI |
 | `tessera-verify-pydantic-ai` (Python) | 0.1.0 | source package; publish to PyPI (renamed from `tessera-pydantic-ai` to avoid collision) |
 

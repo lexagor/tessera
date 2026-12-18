@@ -117,7 +117,7 @@ diff, and writes a summary table. See [`docs/github-action.md`](docs/github-acti
 
 `@tessera-verify/mcp-server` is a standalone stdio MCP server for offline verification of Tessera
 receipts. It exposes `verify_receipt`, `verify_action`, `verify_chain`, and `hash_receipt` with no
-broker, network access, or credentials required. It is published on npm at **0.1.3** and in the
+broker, network access, or credentials required. It is published on npm at **0.1.4** and in the
 official MCP Registry as `io.github.lexagor/tessera`.
 
 - [Try it on Glama](https://glama.ai/mcp/servers/lexagor/tessera) — browse the server's tools,
@@ -132,9 +132,9 @@ official MCP Registry as `io.github.lexagor/tessera`.
 Registry state:
 
 - `@tessera-verify/receipt-schema`, `verify`, `sdk-ts`, `langchain`, `mcp-adapter`, and
-  `mcp-server` are live on npm at **0.1.3**.
+  `mcp-server` are live on npm at **0.1.4**.
 - npm **0.1.2** is deprecated because it was published with unresolved `workspace:*`
-  dependencies. Install `0.1.3` or later.
+  dependencies. Install `0.1.4` or later.
 - `tessera-verify` (Python, import `tessera_verify`) is live on PyPI at **0.1.2**:
 
 ```bash

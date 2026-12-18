@@ -114,7 +114,7 @@ jobs:
           name: python-dist
           path: packages/sdk-py/dist
       - name: Publish to PyPI (trusted publishing)
-        if: ${{ env.PYPI_TOKEN == '' }}
+        if: ${{ env.PYPI_TOKEN == '' && vars.PYPI_TRUSTED_PUBLISHING == 'true' }}
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: packages/sdk-py/dist/

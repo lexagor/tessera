@@ -21,7 +21,7 @@
     "@tessera-verify/verify": "workspace:*",
     "@tessera/agent-receipts": "workspace:*",
     "@tessera/core-policy": "workspace:*",
-    "hono": "^4.13.18",
+    "hono": "^4.13.26",
     "openid-client": "^5.7.1",
     "postgres": "^3.4.5",
     "redis": "^4.7.0",

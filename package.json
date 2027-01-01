@@ -22,8 +22,8 @@
     "load:authorize": "node scripts/load/authorize.mjs"
   },
   "devDependencies": {
-    "@elevenlabs/elevenlabs-js": "^2.85.0",
-    "turbo": "^2.3.3",
+    "@elevenlabs/elevenlabs-js": "^2.86.0",
+    "turbo": "^2.11.18",
     "typescript": "^5.6.3"
   },
   "pnpm": {
